@@ -1,0 +1,256 @@
+# A part of NonVisual Desktop Access (NVDA)
+# Copyright (C) 2026 NV Access Limited
+# This file is covered by the GNU General Public License.
+# See the file COPYING for more details.
+
+"""Unit tests for the NVDA IoT Control Home Assistant client."""
+
+import importlib.util
+import pathlib
+import sys
+import types
+import unittest
+from unittest.mock import MagicMock
+
+
+def _load_module(module_name: str, filename: str):
+	"""Load a module from `iotControl` directly without importing NVDA GUI/COM internals."""
+	if "requests" not in sys.modules:
+		fake_requests = types.ModuleType("requests")
+
+		class _FakeRequestException(Exception):
+			pass
+
+		class _FakeSession:
+			pass
+
+		fake_requests.RequestException = _FakeRequestException
+		fake_requests.Session = _FakeSession
+		sys.modules["requests"] = fake_requests
+
+	module_path = (
+		pathlib.Path(__file__).resolve().parents[1]
+		/ "addon"
+		/ "globalPlugins"
+		/ "iotControl"
+		/ filename
+	)
+	spec = importlib.util.spec_from_file_location(module_name, module_path)
+	assert spec is not None and spec.loader is not None
+	module = importlib.util.module_from_spec(spec)
+	sys.modules[module_name] = module
+	spec.loader.exec_module(module)
+	return module
+
+
+haClient = _load_module("haClient", "haClient.py")
+boardClient = _load_module("boardClient", "boardClient.py")
+
+
+class TestHomeAssistantClient(unittest.TestCase):
+	def _make_response(self, status_code=200, json_data=None, text="", reason="OK"):
+		resp = MagicMock()
+		resp.status_code = status_code
+		resp.text = text
+		resp.reason = reason
+		resp.content = b"{}" if json_data is not None else b""
+		resp.json.return_value = json_data
+		return resp
+
+	def test_invalid_url_raises(self):
+		with self.assertRaises(haClient.HomeAssistantError):
+			haClient.HomeAssistantClient("ftp://homeassistant.local", "token")
+
+	def test_missing_config_raises_on_request(self):
+		client = haClient.HomeAssistantClient("", "token", session=MagicMock())
+		with self.assertRaises(haClient.HomeAssistantError):
+			client.get_states()
+
+		client_no_token = haClient.HomeAssistantClient("http://ha.local:8123", "", session=MagicMock())
+		with self.assertRaises(haClient.HomeAssistantError):
+			client_no_token.get_states()
+
+	def test_get_states_filters_and_sorts(self):
+		session = MagicMock()
+		session.request.return_value = self._make_response(
+			200,
+			json_data=[
+				{
+					"entity_id": "sensor.temp",
+					"state": "24",
+					"attributes": {"friendly_name": "Room Temp"},
+				},
+				{
+					"entity_id": "light.bedroom",
+					"state": "off",
+					"attributes": {"friendly_name": "Bedroom Light"},
+				},
+				{
+					"entity_id": "switch.ac",
+					"state": "on",
+					"attributes": {"friendly_name": "Air Conditioner"},
+				},
+			],
+		)
+		client = haClient.HomeAssistantClient("http://ha.local:8123/", "secret", session=session)
+		devices = client.get_states(controllable_only=True)
+
+		self.assertEqual([d.entity_id for d in devices], ["switch.ac", "light.bedroom"])
+		self.assertEqual(devices[0].display_label, "Air Conditioner (on) [switch.ac]")
+		session.request.assert_called_once()
+
+	def test_control_device_light_toggle(self):
+		session = MagicMock()
+		session.request.side_effect = [
+			self._make_response(200, json_data=[]),
+			self._make_response(
+				200,
+				json_data={
+					"entity_id": "light.kitchen",
+					"state": "on",
+					"attributes": {"friendly_name": "Kitchen Light"},
+				},
+			),
+		]
+		client = haClient.HomeAssistantClient("http://ha.local:8123", "secret", session=session)
+		updated = client.control_device("light.kitchen", "toggle")
+
+		self.assertEqual(updated.state, "on")
+		self.assertEqual(session.request.call_args_list[0].kwargs["url"], "http://ha.local:8123/api/services/light/toggle")
+		self.assertEqual(session.request.call_args_list[1].kwargs["url"], "http://ha.local:8123/api/states/light.kitchen")
+
+	def test_control_device_lock_toggle_checks_state_first(self):
+		session = MagicMock()
+		session.request.side_effect = [
+			self._make_response(
+				200,
+				json_data={
+					"entity_id": "lock.front_door",
+					"state": "locked",
+					"attributes": {"friendly_name": "Front Door"},
+				},
+			),
+			self._make_response(200, json_data=[]),
+			self._make_response(
+				200,
+				json_data={
+					"entity_id": "lock.front_door",
+					"state": "unlocked",
+					"attributes": {"friendly_name": "Front Door"},
+				},
+			),
+		]
+		client = haClient.HomeAssistantClient("http://ha.local:8123", "secret", session=session)
+		updated = client.control_device("lock.front_door", "toggle")
+
+		self.assertEqual(updated.state, "unlocked")
+		self.assertEqual(
+			session.request.call_args_list[1].kwargs["url"],
+			"http://ha.local:8123/api/services/lock/unlock",
+		)
+
+	def test_auth_error_401(self):
+		session = MagicMock()
+		session.request.return_value = self._make_response(401, text="Unauthorized", reason="Unauthorized")
+		client = haClient.HomeAssistantClient("http://ha.local:8123", "bad-token", session=session)
+		with self.assertRaises(haClient.HomeAssistantError) as ctx:
+			client.get_states()
+		self.assertIn("401", str(ctx.exception))
+
+	def test_sensor_with_unit_and_readonly_guard(self):
+		session = MagicMock()
+		session.request.return_value = self._make_response(
+			200,
+			json_data=[
+				{
+					"entity_id": "sensor.solar_pv_power",
+					"state": "1250",
+					"attributes": {
+						"friendly_name": "Solar PV Power",
+						"unit_of_measurement": "W",
+					},
+				},
+			],
+		)
+		client = haClient.HomeAssistantClient("http://ha.local:8123", "secret", session=session)
+		devices = client.get_states(controllable_only=False)
+		self.assertEqual(len(devices), 1)
+		self.assertFalse(devices[0].is_controllable)
+		self.assertEqual(devices[0].display_label, "Solar PV Power (1250 W) [sensor.solar_pv_power]")
+
+		with self.assertRaises(haClient.HomeAssistantError):
+			client.control_device("sensor.solar_pv_power", "toggle")
+
+
+class TestBoardClient(unittest.TestCase):
+	def test_preset_json_roundtrip(self):
+		presets = [
+			boardClient.BoardPreset(
+				name="ESP32 Relay",
+				transport="http",
+				target="http://192.168.1.50",
+				method="POST",
+				on_command="/relay/on",
+				off_command="/relay/off",
+				toggle_command="/relay/toggle",
+			),
+			boardClient.BoardPreset(
+				name="Arduino Uno",
+				transport="serial",
+				target="COM4@115200",
+				on_command="ON",
+				off_command="OFF",
+				toggle_command="TOGGLE",
+			),
+		]
+		raw = boardClient.serialize_presets_json(presets)
+		restored = boardClient.parse_presets_json(raw)
+		self.assertEqual(restored, presets)
+
+	def test_http_board_command(self):
+		session = MagicMock()
+		resp = MagicMock()
+		resp.status_code = 200
+		resp.text = "LED ON"
+		resp.reason = "OK"
+		session.request.return_value = resp
+
+		preset = boardClient.BoardPreset(
+			name="ESP8266 Lamp",
+			transport="http",
+			target="http://192.168.1.60/",
+			method="GET",
+			on_command="/on",
+		)
+		reply = boardClient.execute_board_action(preset, "on", session=session)
+		self.assertEqual(reply, "LED ON")
+		session.request.assert_called_once_with(
+			method="GET",
+			url="http://192.168.1.60/on",
+			timeout=5.0,
+		)
+
+	def test_serial_board_command(self):
+		fake_ser = MagicMock()
+		fake_ser.__enter__.return_value = fake_ser
+		fake_ser.readline.return_value = b"OK:TOGGLED\r\n"
+		factory = MagicMock(return_value=fake_ser)
+
+		preset = boardClient.BoardPreset(
+			name="Arduino Relay",
+			transport="serial",
+			target="COM3@9600",
+			toggle_command="TOGGLE",
+		)
+		reply = boardClient.execute_board_action(preset, "toggle", serial_factory=factory)
+		self.assertEqual(reply, "OK:TOGGLED")
+		factory.assert_called_once_with("COM3", baudrate=9600, timeout=3.0)
+		fake_ser.write.assert_called_once_with(b"TOGGLE\n")
+
+	def test_invalid_serial_baudrate_raises(self):
+		with self.assertRaises(boardClient.BoardError):
+			boardClient.parse_serial_target("COM3@notanumber")
+
+
+if __name__ == "__main__":
+	unittest.main()
