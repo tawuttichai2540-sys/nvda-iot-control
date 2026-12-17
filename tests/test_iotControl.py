@@ -53,6 +53,7 @@ haClient = _load_module("haClient", "haClient.py")
 boardClient = _load_module("boardClient", "boardClient.py")
 obdClient = _load_module("obdClient", "obdClient.py")
 monitorMod = _load_module("monitor", "monitor.py")
+loggerMod = _load_module("logger", "logger.py")
 
 
 class TestHomeAssistantClient(unittest.TestCase):
@@ -329,6 +330,40 @@ class TestIoTMonitor(unittest.TestCase):
 		)
 		self.assertEqual(mon.check_once(), [])
 		self.assertEqual(mon.check_once(), ["Desk Light changed to on"])
+
+
+class TestCsvLoggerAndLocale(unittest.TestCase):
+	def test_csv_logger_writes_header_and_rows(self):
+		import tempfile
+
+		with tempfile.TemporaryDirectory() as tmpdir:
+			logger = loggerMod.CsvDataLogger(pathlib.Path(tmpdir))
+			log_path = logger.log_entry("monitor", "Battery: 12.6 V")
+			content = log_path.read_text(encoding="utf-8-sig")
+			self.assertIn("timestamp,source,message", content)
+			self.assertIn("monitor,Battery: 12.6 V", content)
+
+	def test_compile_po_to_mo(self):
+		import gettext
+		import tempfile
+
+		sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+		import build_addon
+
+		po_path = (
+			pathlib.Path(__file__).resolve().parents[1]
+			/ "addon"
+			/ "locale"
+			/ "th"
+			/ "LC_MESSAGES"
+			/ "nvda.po"
+		)
+		with tempfile.TemporaryDirectory() as tmpdir:
+			mo_path = pathlib.Path(tmpdir) / "nvda.mo"
+			build_addon.compile_po_to_mo(po_path, mo_path)
+			with mo_path.open("rb") as fh:
+				trans = gettext.GNUTranslations(fh)
+			self.assertEqual(trans.gettext("IoT Control"), "ควบคุม IoT")
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ from collections.abc import Callable
 
 from .boardClient import BoardError, list_serial_ports
 from .haClient import HomeAssistantClient, HomeAssistantError
+from .logger import CsvDataLogger
 from .obdClient import ELM327Client, OBDError
 
 
@@ -29,6 +30,7 @@ class IoTMonitor:
 		min_battery_volts: float = 11.8,
 		max_coolant_temp_c: int = 100,
 		ports_provider: Callable[[], list[str]] = list_serial_ports,
+		csv_logger: CsvDataLogger | None = None,
 	):
 		self._on_alert = on_alert
 		self.interval_seconds = max(5.0, float(interval_seconds))
@@ -40,6 +42,7 @@ class IoTMonitor:
 		self.min_battery_volts = min_battery_volts
 		self.max_coolant_temp_c = max_coolant_temp_c
 		self._ports_provider = ports_provider
+		self._csv_logger = csv_logger
 
 		self._stop_event = threading.Event()
 		self._thread: threading.Thread | None = None
@@ -70,6 +73,11 @@ class IoTMonitor:
 			for alert in self.check_once():
 				if self._stop_event.is_set():
 					break
+				if self._csv_logger is not None:
+					try:
+						self._csv_logger.log_entry("monitor", alert)
+					except OSError:
+						pass
 				self._on_alert(alert)
 			if self._stop_event.wait(self.interval_seconds):
 				break

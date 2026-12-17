@@ -1,6 +1,6 @@
 # NVDA IoT Control
 
-An NVDA add-on for controlling smart home devices, reading solar/battery sensors, and sending direct commands to IoT boards (ESP32, ESP8266, Arduino) using keyboard shortcuts and an accessible dialog.
+An NVDA add-on and standalone Windows desktop application (`IoTControl.exe`) for controlling smart home devices, reading solar/battery sensors, connecting directly to IoT boards (ESP32, ESP8266, Arduino), and reading vehicle diagnostics via OBD2 (ELM327).
 
 ## Features
 
@@ -11,8 +11,16 @@ An NVDA add-on for controlling smart home devices, reading solar/battery sensors
 - **Direct Boards (HTTP / USB Serial)**
   - **HTTP (Wi-Fi)**: Send `GET` or `POST` commands directly to ESP32, ESP8266, or Raspberry Pi Pico W web endpoints.
   - **USB Serial (COM Port)**: Send line-terminated commands over Serial (e.g. `COM3@9600`) to Arduino or USB-connected boards, and list available COM ports.
+- **OBD2 Vehicle Diagnostics (ELM327)**
+  - Read live vehicle summary: Battery voltage (V), Engine RPM, Speed (km/h), and Coolant Temperature (°C).
+  - Read and clear Diagnostic Trouble Codes (DTC / Check Engine).
+- **Auto-Monitor & CSV Data Logger**
+  - Background monitoring for USB/COM port plug/unplug events, Home Assistant favorite device state changes, and OBD2 low-battery / high-coolant-temp warnings.
+  - Daily UTF-8 CSV logging (`%APPDATA%\NVDA-IoT-Control\logs\iot_log_YYYY-MM-DD.csv`).
+- **Thai Localization (`th`)**
+  - Includes Thai UI translations in `addon/locale/th/LC_MESSAGES/nvda.po`.
 
-## Keyboard Shortcuts
+## Keyboard Shortcuts (NVDA Add-on)
 
 All shortcuts can be customized in **NVDA Settings -> Input Gestures -> IoT Control**:
 
@@ -20,15 +28,8 @@ All shortcuts can be customized in **NVDA Settings -> Input Gestures -> IoT Cont
 - `NVDA+Alt+1` / `NVDA+Alt+2`: Toggle Favorite Home Assistant Device 1 / 2.
 - `NVDA+Shift+Alt+1` / `NVDA+Shift+Alt+2`: Announce current state of Favorite Device 1 / 2.
 - `NVDA+Alt+B`: Toggle the first configured Direct IoT Board.
-
-## Configuration
-
-Open **NVDA Settings -> IoT Control** to configure:
-
-- **Home Assistant URL** (e.g. `http://homeassistant.local:8123`)
-- **Long-Lived Access Token**
-- **Request timeout (seconds)** & **Verify SSL certificate**
-- **Favorite Device 1 & 2** (`entity_id`)
+- `NVDA+Alt+O`: Read OBD2 car summary (Battery, RPM, Speed, Coolant Temp).
+- `NVDA+Alt+M`: Toggle background Auto-Monitor on/off.
 
 ## Building the `.nvda-addon` Package
 
@@ -36,7 +37,7 @@ Open **NVDA Settings -> IoT Control** to configure:
 python build_addon.py
 ```
 
-The package will be generated at `dist/iotControl-1.0.0.nvda-addon`.
+The package will be generated at `dist/iotControl-1.3.0.nvda-addon` (including compiled `.mo` locale files).
 
 ## Running Tests
 

@@ -37,6 +37,7 @@ from globalPlugins.iotControl.haClient import (  # noqa: E402
 	HomeAssistantError,
 	IoTDevice,
 )
+from globalPlugins.iotControl.logger import CsvDataLogger, default_log_dir  # noqa: E402
 from globalPlugins.iotControl.monitor import IoTMonitor  # noqa: E402
 from globalPlugins.iotControl.obdClient import ELM327Client, OBDError  # noqa: E402
 
@@ -201,17 +202,27 @@ class IoTControlApp(tk.Tk):
 		self.mon_obd_var = tk.BooleanVar(value=False)
 		ttk.Checkbutton(opts, text="Watch OBD2 Alerts", variable=self.mon_obd_var).pack(side=tk.LEFT, padx=6)
 
+		self.mon_csv_var = tk.BooleanVar(value=True)
+		ttk.Checkbutton(opts, text="Save CSV Log", variable=self.mon_csv_var).pack(side=tk.LEFT, padx=6)
+
 		self.mon_btn = ttk.Button(opts, text="Start Auto-Monitor", command=self._toggle_monitor)
 		self.mon_btn.pack(side=tk.RIGHT)
 
 		self.alert_list = tk.Listbox(self._monitor_tab, exportselection=False)
 		self.alert_list.pack(fill=tk.BOTH, expand=True, pady=4)
 
+		log_btns = ttk.Frame(self._monitor_tab)
+		log_btns.pack(fill=tk.X)
 		ttk.Button(
-			self._monitor_tab,
+			log_btns,
 			text="Clear Alert Log",
 			command=lambda: self.alert_list.delete(0, tk.END),
-		).pack(anchor=tk.W)
+		).pack(side=tk.LEFT, padx=2)
+		ttk.Button(
+			log_btns,
+			text="Open Log Folder",
+			command=self._open_log_folder,
+		).pack(side=tk.LEFT, padx=2)
 
 	def _build_settings_tab(self) -> None:
 		self.url_var = tk.StringVar(value=str(self.conf.get("baseUrl", "")))
@@ -490,12 +501,14 @@ class IoTControlApp(tk.Tk):
 			messagebox.showerror("Invalid Interval", "Interval must be a number (minimum 5 seconds).")
 			return
 
+		csv_logger = CsvDataLogger() if self.mon_csv_var.get() else None
 		self._monitor = IoTMonitor(
 			on_alert=lambda msg: self.after(0, lambda m=msg: self._on_monitor_alert(m)),
 			interval_seconds=interval,
 			watch_com_ports=bool(self.mon_com_var.get()),
 			watch_obd=bool(self.mon_obd_var.get()),
 			obd_target_getter=lambda: self.obd_port_var.get().strip(),
+			csv_logger=csv_logger,
 		)
 		self._monitor.start()
 		self.mon_btn.config(text="Stop Auto-Monitor")
@@ -507,6 +520,11 @@ class IoTControlApp(tk.Tk):
 		self.alert_list.selection_set(0)
 		self.status_var.set(f"ALERT: {message}")
 		winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+
+	def _open_log_folder(self) -> None:
+		folder = default_log_dir()
+		folder.mkdir(parents=True, exist_ok=True)
+		os.startfile(str(folder))
 
 	def _on_close(self) -> None:
 		if self._monitor is not None:

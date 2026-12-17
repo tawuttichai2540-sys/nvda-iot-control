@@ -1,0 +1,85 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: iotControl 1.3.0\n"
+"Language: th\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "IoT Control"
+msgstr "ควบคุม IoT"
+
+msgid "&IoT Device Control..."
+msgstr "ควบคุมอุปกรณ์ &IoT..."
+
+msgid "Open the Home Assistant IoT device control dialog"
+msgstr "เปิดหน้าต่างควบคุมอุปกรณ์ IoT และเซ็นเซอร์"
+
+msgid "IoT Device Control"
+msgstr "ควบคุมอุปกรณ์ IoT"
+
+msgid "Home Assistant"
+msgstr "Home Assistant"
+
+msgid "Direct Boards (HTTP / Serial)"
+msgstr "บอร์ด IoT โดยตรง (HTTP / Serial)"
+
+msgid "OBD2 (Car / ELM327)"
+msgstr "OBD2 (รถยนต์ / ELM327)"
+
+msgid "&Filter devices:"
+msgstr "กรอง&รายชื่ออุปกรณ์:"
+
+msgid "&Show Sensors (Solar, Battery, Temperature)"
+msgstr "แสดง&เซ็นเซอร์ (โซลาร์เซลล์, แบตเตอรี่, อุณหภูมิ)"
+
+msgid "&Devices:"
+msgstr "&อุปกรณ์:"
+
+msgid "&Toggle"
+msgstr "&สลับสถานะ"
+
+msgid "Turn &On"
+msgstr "&เปิด"
+
+msgid "Turn O&ff"
+msgstr "&ปิด"
+
+msgid "Read S&tate"
+msgstr "อ่าน&สถานะ"
+
+msgid "&Refresh"
+msgstr "&รีเฟรช"
+
+msgid "Ready"
+msgstr "พร้อมใช้งาน"
+
+msgid "Loading devices..."
+msgstr "กำลังโหลดรายการอุปกรณ์..."
+
+msgid "No device selected"
+msgstr "ยังไม่ได้เลือกอุปกรณ์"
+
+msgid "Auto-monitor enabled"
+msgstr "เปิดระบบตรวจจับอัตโนมัติแล้ว"
+
+msgid "Auto-monitor disabled"
+msgstr "ปิดระบบตรวจจับอัตโนมัติแล้ว"
+
+msgid "List &COM Ports"
+msgstr "แสดงพอร์ต &COM"
+
+msgid "No COM ports found"
+msgstr "ไม่พบพอร์ต COM"
+
+msgid "&Read Car Summary"
+msgstr "&อ่านค่าสรุปรถยนต์"
+
+msgid "Read &Trouble Codes"
+msgstr "อ่าน&รหัสปัญหาเครื่องยนต์"
+
+msgid "C&lear Codes"
+msgstr "&ล้างรหัสปัญหา"
+
+msgid "No trouble codes found"
+msgstr "ไม่พบรหัสปัญหาเครื่องยนต์"

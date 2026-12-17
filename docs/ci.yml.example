@@ -1,0 +1,47 @@
+name: Build and Test
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install build dependencies
+        run: python -m pip install requests pyserial pyinstaller
+
+      - name: Run unit tests
+        run: python tests/test_iotControl.py -v
+
+      - name: Build NVDA add-on
+        run: python build_addon.py
+
+      - name: Build standalone IoTControl.exe
+        run: >
+          pyinstaller --noconfirm --onefile --windowed --name IoTControl
+          --paths addon --add-data "addon;addon"
+          --hidden-import serial.tools.list_ports
+          --hidden-import globalPlugins.iotControl.haClient
+          --hidden-import globalPlugins.iotControl.boardClient
+          --hidden-import globalPlugins.iotControl.obdClient
+          --hidden-import globalPlugins.iotControl.monitor
+          --hidden-import globalPlugins.iotControl.logger
+          standalone_app.py
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nvda-iot-control-artifacts
+          path: dist/*
