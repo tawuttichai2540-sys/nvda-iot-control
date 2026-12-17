@@ -1,7 +1,7 @@
-"""Standalone Windows desktop application for NVDA IoT Control.
+"""Standalone Windows desktop application for NVDA IoT Control (wxPython).
 
-Reuses the exact Home Assistant, Direct Board (HTTP/Serial), and OBD2 (ELM327)
-client modules from the NVDA add-on with an accessible Tkinter GUI.
+Uses native Win32/UIA-accessible wxPython controls so keyboard navigation
+(Tab, Shift+Tab, Ctrl+Tab, Arrow keys, Enter) and NVDA work seamlessly.
 """
 
 import json
@@ -9,15 +9,15 @@ import os
 import pathlib
 import sys
 import threading
-import tkinter as tk
-from tkinter import messagebox, simpledialog, ttk
 import types
 from typing import Any, Callable
 import winsound
 
+import wx
+
 
 def _register_iot_package() -> None:
-	"""Expose `globalPlugins.iotControl` without executing NVDA's `wx`-dependent `__init__.py`."""
+	"""Expose `globalPlugins.iotControl` without executing NVDA's plugin `__init__.py`."""
 	base = pathlib.Path(getattr(sys, "_MEIPASS", pathlib.Path(__file__).resolve().parent))
 	gp_dir = base / "addon" / "globalPlugins"
 	iot_dir = gp_dir / "iotControl"
@@ -88,14 +88,109 @@ def _save_config(conf: dict[str, Any]) -> None:
 	_config_path().write_text(json.dumps(conf, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
-class IoTControlApp(tk.Tk):
-	"""Accessible standalone GUI for Home Assistant, Direct Boards, and OBD2."""
+class AddBoardDialog(wx.Dialog):
+	"""Accessible modal dialog for adding an HTTP or USB Serial board preset."""
+
+	def __init__(self, parent: wx.Window):
+		super().__init__(parent, title="Add IoT Board", style=wx.DEFAULT_DIALOG_STYLE)
+		self.created_preset: BoardPreset | None = None
+
+		panel = wx.Panel(self, style=wx.TAB_TRAVERSAL)
+		sizer = wx.BoxSizer(wx.VERTICAL)
+
+		sizer.Add(wx.StaticText(panel, label="Board &Name:"), flag=wx.TOP | wx.LEFT | wx.RIGHT, border=8)
+		self.name_edit = wx.TextCtrl(panel)
+		sizer.Add(self.name_edit, flag=wx.EXPAND | wx.LEFT | wx.RIGHT, border=8)
+
+		sizer.Add(wx.StaticText(panel, label="&Connection Type:"), flag=wx.TOP | wx.LEFT | wx.RIGHT, border=8)
+		self.transport_choice = wx.Choice(
+			panel,
+			choices=["HTTP (Wi-Fi / ESP32 / ESP8266)", "USB Serial (COM Port / Arduino)"],
+		)
+		self.transport_choice.SetSelection(0)
+		self.transport_choice.Bind(wx.EVT_CHOICE, self._on_transport_changed)
+		sizer.Add(self.transport_choice, flag=wx.EXPAND | wx.LEFT | wx.RIGHT, border=8)
+
+		sizer.Add(
+			wx.StaticText(panel, label="&URL or COM Port (e.g. http://192.168.1.50 or COM3@9600):"),
+			flag=wx.TOP | wx.LEFT | wx.RIGHT,
+			border=8,
+		)
+		self.target_edit = wx.TextCtrl(panel, value="http://192.168.1.50")
+		sizer.Add(self.target_edit, flag=wx.EXPAND | wx.LEFT | wx.RIGHT, border=8)
+
+		sizer.Add(wx.StaticText(panel, label="HTTP &Method:"), flag=wx.TOP | wx.LEFT | wx.RIGHT, border=8)
+		self.method_choice = wx.Choice(panel, choices=["GET", "POST"])
+		self.method_choice.SetSelection(0)
+		sizer.Add(self.method_choice, flag=wx.EXPAND | wx.LEFT | wx.RIGHT, border=8)
+
+		sizer.Add(wx.StaticText(panel, label="Turn &On command/path:"), flag=wx.TOP | wx.LEFT | wx.RIGHT, border=8)
+		self.on_edit = wx.TextCtrl(panel, value="/on")
+		sizer.Add(self.on_edit, flag=wx.EXPAND | wx.LEFT | wx.RIGHT, border=8)
+
+		sizer.Add(wx.StaticText(panel, label="Turn O&ff command/path:"), flag=wx.TOP | wx.LEFT | wx.RIGHT, border=8)
+		self.off_edit = wx.TextCtrl(panel, value="/off")
+		sizer.Add(self.off_edit, flag=wx.EXPAND | wx.LEFT | wx.RIGHT, border=8)
+
+		sizer.Add(wx.StaticText(panel, label="&Toggle command/path:"), flag=wx.TOP | wx.LEFT | wx.RIGHT, border=8)
+		self.toggle_edit = wx.TextCtrl(panel, value="/toggle")
+		sizer.Add(self.toggle_edit, flag=wx.EXPAND | wx.LEFT | wx.RIGHT, border=8)
+
+		btn_sizer = self.CreateButtonSizer(wx.OK | wx.CANCEL)
+		sizer.Add(btn_sizer, flag=wx.ALL | wx.ALIGN_RIGHT, border=10)
+
+		panel.SetSizerAndFit(sizer)
+		outer = wx.BoxSizer(wx.VERTICAL)
+		outer.Add(panel, proportion=1, flag=wx.EXPAND)
+		self.SetSizerAndFit(outer)
+		self.SetMinSize((420, -1))
+		self.CentreOnParent()
+		self.Bind(wx.EVT_BUTTON, self._on_ok, id=wx.ID_OK)
+		self.name_edit.SetFocus()
+
+	def _on_transport_changed(self, evt: wx.CommandEvent) -> None:
+		is_serial = self.transport_choice.GetSelection() == 1
+		self.method_choice.Enable(not is_serial)
+		if is_serial:
+			if self.target_edit.GetValue().startswith("http"):
+				self.target_edit.SetValue("COM3@9600")
+			if self.on_edit.GetValue() == "/on":
+				self.on_edit.SetValue("ON")
+				self.off_edit.SetValue("OFF")
+				self.toggle_edit.SetValue("TOGGLE")
+		else:
+			if not self.target_edit.GetValue().startswith("http"):
+				self.target_edit.SetValue("http://192.168.1.50")
+			if self.on_edit.GetValue() == "ON":
+				self.on_edit.SetValue("/on")
+				self.off_edit.SetValue("/off")
+				self.toggle_edit.SetValue("/toggle")
+
+	def _on_ok(self, evt: wx.CommandEvent) -> None:
+		name = self.name_edit.GetValue().strip()
+		target = self.target_edit.GetValue().strip()
+		if not name or not target:
+			wx.MessageBox("Please enter both Board Name and URL/COM Port.", "Missing Information", wx.OK | wx.ICON_WARNING, self)
+			return
+		is_serial = self.transport_choice.GetSelection() == 1
+		self.created_preset = BoardPreset(
+			name=name,
+			transport="serial" if is_serial else "http",
+			target=target,
+			method=self.method_choice.GetStringSelection() or "GET",
+			on_command=self.on_edit.GetValue().strip(),
+			off_command=self.off_edit.GetValue().strip(),
+			toggle_command=self.toggle_edit.GetValue().strip(),
+		)
+		self.EndModal(wx.ID_OK)
+
+
+class IoTControlFrame(wx.Frame):
+	"""Accessible wxPython desktop window for NVDA IoT Control."""
 
 	def __init__(self) -> None:
-		super().__init__()
-		self.title("NVDA IoT Control")
-		self.geometry("680x500")
-		self.minsize(600, 440)
+		super().__init__(None, title="NVDA IoT Control", size=(700, 520))
+		self.SetMinSize((600, 440))
 
 		self.conf = _load_config()
 		self._all_devices: list[IoTDevice] = []
@@ -104,186 +199,210 @@ class IoTControlApp(tk.Tk):
 		self._busy = False
 		self._monitor: IoTMonitor | None = None
 
+		self._root_panel = wx.Panel(self, style=wx.TAB_TRAVERSAL)
 		self._build_ui()
+		self.CentreOnScreen()
+		self.Bind(wx.EVT_CLOSE, self._on_close)
+
 		self._refresh_board_list()
-		self.protocol("WM_DELETE_WINDOW", self._on_close)
 		if self.conf.get("baseUrl") and self.conf.get("token"):
 			self._refresh_devices()
+		self.filter_edit.SetFocus()
 
 	def _build_ui(self) -> None:
-		self.notebook = ttk.Notebook(self)
-		self.notebook.pack(fill=tk.BOTH, expand=True, padx=8, pady=(8, 4))
+		root_sizer = wx.BoxSizer(wx.VERTICAL)
 
-		self._ha_tab = ttk.Frame(self.notebook, padding=8)
-		self._boards_tab = ttk.Frame(self.notebook, padding=8)
-		self._obd_tab = ttk.Frame(self.notebook, padding=8)
-		self._monitor_tab = ttk.Frame(self.notebook, padding=8)
-		self._settings_tab = ttk.Frame(self.notebook, padding=8)
+		self.notebook = wx.Notebook(self._root_panel)
+		self.notebook.AddPage(self._build_ha_tab(self.notebook), "Home Assistant")
+		self.notebook.AddPage(self._build_boards_tab(self.notebook), "Direct Boards (HTTP / Serial)")
+		self.notebook.AddPage(self._build_obd_tab(self.notebook), "OBD2 (Car / ELM327)")
+		self.notebook.AddPage(self._build_monitor_tab(self.notebook), "Auto-Monitor")
+		self.notebook.AddPage(self._build_settings_tab(self.notebook), "Settings")
 
-		self.notebook.add(self._ha_tab, text="Home Assistant")
-		self.notebook.add(self._boards_tab, text="Direct Boards (HTTP / Serial)")
-		self.notebook.add(self._obd_tab, text="OBD2 (Car / ELM327)")
-		self.notebook.add(self._monitor_tab, text="Auto-Monitor")
-		self.notebook.add(self._settings_tab, text="Settings")
+		root_sizer.Add(self.notebook, proportion=1, flag=wx.EXPAND | wx.ALL, border=8)
 
-		self._build_ha_tab()
-		self._build_boards_tab()
-		self._build_obd_tab()
-		self._build_monitor_tab()
-		self._build_settings_tab()
+		self.status_label = wx.StaticText(self._root_panel, label="Ready")
+		root_sizer.Add(self.status_label, flag=wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, border=8)
 
-		self.status_var = tk.StringVar(value="Ready")
-		status_bar = ttk.Label(self, textvariable=self.status_var, anchor=tk.W)
-		status_bar.pack(fill=tk.X, padx=10, pady=(0, 8))
+		self._root_panel.SetSizer(root_sizer)
 
-	def _build_ha_tab(self) -> None:
-		top = ttk.Frame(self._ha_tab)
-		top.pack(fill=tk.X, pady=(0, 6))
-		ttk.Label(top, text="Filter:").pack(side=tk.LEFT)
-		self.filter_var = tk.StringVar()
-		self.filter_var.trace_add("write", lambda *_: self._apply_filter())
-		ttk.Entry(top, textvariable=self.filter_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+	def _build_ha_tab(self, parent: wx.Window) -> wx.Panel:
+		panel = wx.Panel(parent, style=wx.TAB_TRAVERSAL)
+		sizer = wx.BoxSizer(wx.VERTICAL)
 
-		self.show_sensors_var = tk.BooleanVar(value=False)
-		ttk.Checkbutton(
-			top,
-			text="Show Sensors (Solar/Battery/Temp)",
-			variable=self.show_sensors_var,
-			command=self._refresh_devices,
-		).pack(side=tk.LEFT)
+		top = wx.BoxSizer(wx.HORIZONTAL)
+		top.Add(wx.StaticText(panel, label="&Filter:"), flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=6)
+		self.filter_edit = wx.TextCtrl(panel)
+		self.filter_edit.Bind(wx.EVT_TEXT, lambda _e: self._apply_filter())
+		top.Add(self.filter_edit, proportion=1, flag=wx.EXPAND | wx.RIGHT, border=8)
 
-		self.device_list = tk.Listbox(self._ha_tab, exportselection=False)
-		self.device_list.pack(fill=tk.BOTH, expand=True, pady=4)
-		self.device_list.bind("<Double-Button-1>", lambda _e: self._run_device_action("toggle"))
+		self.show_sensors_chk = wx.CheckBox(panel, label="&Show Sensors (Solar/Battery/Temp)")
+		self.show_sensors_chk.Bind(wx.EVT_CHECKBOX, lambda _e: self._refresh_devices())
+		top.Add(self.show_sensors_chk, flag=wx.ALIGN_CENTER_VERTICAL)
+		sizer.Add(top, flag=wx.EXPAND | wx.ALL, border=6)
 
-		btns = ttk.Frame(self._ha_tab)
-		btns.pack(fill=tk.X, pady=(4, 0))
-		ttk.Button(btns, text="Toggle", command=lambda: self._run_device_action("toggle")).pack(side=tk.LEFT, padx=2)
-		ttk.Button(btns, text="Turn On", command=lambda: self._run_device_action("on")).pack(side=tk.LEFT, padx=2)
-		ttk.Button(btns, text="Turn Off", command=lambda: self._run_device_action("off")).pack(side=tk.LEFT, padx=2)
-		ttk.Button(btns, text="Read State", command=self._read_selected_device_state).pack(side=tk.LEFT, padx=2)
-		ttk.Button(btns, text="Refresh", command=self._refresh_devices).pack(side=tk.LEFT, padx=2)
+		sizer.Add(wx.StaticText(panel, label="&Devices:"), flag=wx.LEFT | wx.RIGHT, border=6)
+		self.device_list = wx.ListBox(panel, style=wx.LB_SINGLE)
+		self.device_list.Bind(wx.EVT_LISTBOX_DCLICK, lambda _e: self._run_device_action("toggle"))
+		sizer.Add(self.device_list, proportion=1, flag=wx.EXPAND | wx.ALL, border=6)
 
-	def _build_boards_tab(self) -> None:
-		self.board_list = tk.Listbox(self._boards_tab, exportselection=False)
-		self.board_list.pack(fill=tk.BOTH, expand=True, pady=4)
-		self.board_list.bind("<Double-Button-1>", lambda _e: self._run_board_action("toggle"))
+		btns = wx.BoxSizer(wx.HORIZONTAL)
+		for label, handler in (
+			("&Toggle", lambda _e: self._run_device_action("toggle")),
+			("Turn &On", lambda _e: self._run_device_action("on")),
+			("Turn O&ff", lambda _e: self._run_device_action("off")),
+			("Read &State", lambda _e: self._read_selected_device_state()),
+			("&Refresh", lambda _e: self._refresh_devices()),
+		):
+			btn = wx.Button(panel, label=label)
+			btn.Bind(wx.EVT_BUTTON, handler)
+			btns.Add(btn, flag=wx.RIGHT, border=6)
+		sizer.Add(btns, flag=wx.ALL, border=6)
 
-		row1 = ttk.Frame(self._boards_tab)
-		row1.pack(fill=tk.X, pady=2)
-		ttk.Button(row1, text="Toggle", command=lambda: self._run_board_action("toggle")).pack(side=tk.LEFT, padx=2)
-		ttk.Button(row1, text="Turn On", command=lambda: self._run_board_action("on")).pack(side=tk.LEFT, padx=2)
-		ttk.Button(row1, text="Turn Off", command=lambda: self._run_board_action("off")).pack(side=tk.LEFT, padx=2)
+		panel.SetSizer(sizer)
+		return panel
 
-		row2 = ttk.Frame(self._boards_tab)
-		row2.pack(fill=tk.X, pady=2)
-		ttk.Button(row2, text="Add HTTP Board...", command=lambda: self._add_board("http")).pack(side=tk.LEFT, padx=2)
-		ttk.Button(row2, text="Add Serial Board...", command=lambda: self._add_board("serial")).pack(side=tk.LEFT, padx=2)
-		ttk.Button(row2, text="Delete Board", command=self._delete_board).pack(side=tk.LEFT, padx=2)
-		ttk.Button(row2, text="List COM Ports", command=self._show_com_ports).pack(side=tk.LEFT, padx=2)
+	def _build_boards_tab(self, parent: wx.Window) -> wx.Panel:
+		panel = wx.Panel(parent, style=wx.TAB_TRAVERSAL)
+		sizer = wx.BoxSizer(wx.VERTICAL)
 
-	def _build_obd_tab(self) -> None:
-		top = ttk.Frame(self._obd_tab)
-		top.pack(fill=tk.X, pady=(0, 6))
-		ttk.Label(top, text="OBD2 Port (e.g. COM3@38400):").pack(side=tk.LEFT)
-		self.obd_port_var = tk.StringVar(value=str(self.conf.get("obdPort", "COM3@38400")))
-		ttk.Entry(top, textvariable=self.obd_port_var, width=22).pack(side=tk.LEFT, padx=6)
-		ttk.Button(top, text="List COM Ports", command=self._show_com_ports).pack(side=tk.LEFT)
+		sizer.Add(wx.StaticText(panel, label="Direct &Boards:"), flag=wx.TOP | wx.LEFT | wx.RIGHT, border=6)
+		self.board_list = wx.ListBox(panel, style=wx.LB_SINGLE)
+		self.board_list.Bind(wx.EVT_LISTBOX_DCLICK, lambda _e: self._run_board_action("toggle"))
+		sizer.Add(self.board_list, proportion=1, flag=wx.EXPAND | wx.ALL, border=6)
 
-		self.obd_list = tk.Listbox(self._obd_tab, exportselection=False)
-		self.obd_list.pack(fill=tk.BOTH, expand=True, pady=4)
+		row1 = wx.BoxSizer(wx.HORIZONTAL)
+		for label, act in (("&Toggle", "toggle"), ("Turn &On", "on"), ("Turn O&ff", "off")):
+			btn = wx.Button(panel, label=label)
+			btn.Bind(wx.EVT_BUTTON, lambda _e, a=act: self._run_board_action(a))
+			row1.Add(btn, flag=wx.RIGHT, border=6)
+		sizer.Add(row1, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=6)
 
-		btns = ttk.Frame(self._obd_tab)
-		btns.pack(fill=tk.X, pady=(4, 0))
-		ttk.Button(btns, text="Read Car Summary", command=self._read_obd_summary).pack(side=tk.LEFT, padx=2)
-		ttk.Button(btns, text="Read Trouble Codes", command=self._read_obd_dtcs).pack(side=tk.LEFT, padx=2)
-		ttk.Button(btns, text="Clear Codes", command=self._clear_obd_dtcs).pack(side=tk.LEFT, padx=2)
+		row2 = wx.BoxSizer(wx.HORIZONTAL)
+		for label, handler in (
+			("&Add Board...", self._on_add_board),
+			("&Delete Board", self._on_delete_board),
+			("List &COM Ports", self._on_list_ports),
+		):
+			btn = wx.Button(panel, label=label)
+			btn.Bind(wx.EVT_BUTTON, handler)
+			row2.Add(btn, flag=wx.RIGHT, border=6)
+		sizer.Add(row2, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=6)
 
-	def _build_monitor_tab(self) -> None:
-		opts = ttk.Frame(self._monitor_tab)
-		opts.pack(fill=tk.X, pady=(0, 6))
+		panel.SetSizer(sizer)
+		return panel
 
-		ttk.Label(opts, text="Interval (sec):").pack(side=tk.LEFT)
-		self.mon_interval_var = tk.StringVar(value="15")
-		ttk.Entry(opts, textvariable=self.mon_interval_var, width=6).pack(side=tk.LEFT, padx=4)
+	def _build_obd_tab(self, parent: wx.Window) -> wx.Panel:
+		panel = wx.Panel(parent, style=wx.TAB_TRAVERSAL)
+		sizer = wx.BoxSizer(wx.VERTICAL)
 
-		self.mon_com_var = tk.BooleanVar(value=True)
-		ttk.Checkbutton(opts, text="Watch USB/COM Ports", variable=self.mon_com_var).pack(side=tk.LEFT, padx=6)
+		top = wx.BoxSizer(wx.HORIZONTAL)
+		top.Add(wx.StaticText(panel, label="OBD2 &Port (e.g. COM3@38400):"), flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=6)
+		self.obd_port_edit = wx.TextCtrl(panel, value=str(self.conf.get("obdPort", "COM3@38400")))
+		top.Add(self.obd_port_edit, proportion=1, flag=wx.EXPAND | wx.RIGHT, border=6)
+		ports_btn = wx.Button(panel, label="List &COM Ports")
+		ports_btn.Bind(wx.EVT_BUTTON, self._on_list_ports)
+		top.Add(ports_btn)
+		sizer.Add(top, flag=wx.EXPAND | wx.ALL, border=6)
 
-		self.mon_obd_var = tk.BooleanVar(value=False)
-		ttk.Checkbutton(opts, text="Watch OBD2 Alerts", variable=self.mon_obd_var).pack(side=tk.LEFT, padx=6)
+		sizer.Add(wx.StaticText(panel, label="OBD2 &Readings / Codes:"), flag=wx.LEFT | wx.RIGHT, border=6)
+		self.obd_list = wx.ListBox(panel, style=wx.LB_SINGLE)
+		sizer.Add(self.obd_list, proportion=1, flag=wx.EXPAND | wx.ALL, border=6)
 
-		self.mon_csv_var = tk.BooleanVar(value=True)
-		ttk.Checkbutton(opts, text="Save CSV Log", variable=self.mon_csv_var).pack(side=tk.LEFT, padx=6)
+		btns = wx.BoxSizer(wx.HORIZONTAL)
+		for label, handler in (
+			("&Read Car Summary", lambda _e: self._read_obd_summary()),
+			("Read &Trouble Codes", lambda _e: self._read_obd_dtcs()),
+			("C&lear Codes", lambda _e: self._clear_obd_dtcs()),
+		):
+			btn = wx.Button(panel, label=label)
+			btn.Bind(wx.EVT_BUTTON, handler)
+			btns.Add(btn, flag=wx.RIGHT, border=6)
+		sizer.Add(btns, flag=wx.ALL, border=6)
 
-		self.mon_btn = ttk.Button(opts, text="Start Auto-Monitor", command=self._toggle_monitor)
-		self.mon_btn.pack(side=tk.RIGHT)
+		panel.SetSizer(sizer)
+		return panel
 
-		self.alert_list = tk.Listbox(self._monitor_tab, exportselection=False)
-		self.alert_list.pack(fill=tk.BOTH, expand=True, pady=4)
+	def _build_monitor_tab(self, parent: wx.Window) -> wx.Panel:
+		panel = wx.Panel(parent, style=wx.TAB_TRAVERSAL)
+		sizer = wx.BoxSizer(wx.VERTICAL)
 
-		log_btns = ttk.Frame(self._monitor_tab)
-		log_btns.pack(fill=tk.X)
-		ttk.Button(
-			log_btns,
-			text="Clear Alert Log",
-			command=lambda: self.alert_list.delete(0, tk.END),
-		).pack(side=tk.LEFT, padx=2)
-		ttk.Button(
-			log_btns,
-			text="Open Log Folder",
-			command=self._open_log_folder,
-		).pack(side=tk.LEFT, padx=2)
+		opts = wx.BoxSizer(wx.HORIZONTAL)
+		opts.Add(wx.StaticText(panel, label="&Interval (sec):"), flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=4)
+		self.mon_interval_spin = wx.SpinCtrl(panel, min=5, max=300, initial=15)
+		opts.Add(self.mon_interval_spin, flag=wx.RIGHT, border=8)
 
-	def _build_settings_tab(self) -> None:
-		self.url_var = tk.StringVar(value=str(self.conf.get("baseUrl", "")))
-		self.token_var = tk.StringVar(value=str(self.conf.get("token", "")))
-		self.timeout_var = tk.StringVar(value=str(self.conf.get("timeout", 5)))
-		self.verify_ssl_var = tk.BooleanVar(value=bool(self.conf.get("verifySsl", True)))
+		self.mon_com_chk = wx.CheckBox(panel, label="&Watch USB/COM Ports")
+		self.mon_com_chk.SetValue(True)
+		opts.Add(self.mon_com_chk, flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=8)
 
-		fields = (
-			("Home Assistant URL:", self.url_var, ""),
-			("Long-Lived Access Token:", self.token_var, "*"),
-			("Timeout (seconds):", self.timeout_var, ""),
-		)
-		for idx, (label, var, show) in enumerate(fields):
-			ttk.Label(self._settings_tab, text=label).grid(row=idx, column=0, sticky=tk.W, pady=4)
-			ttk.Entry(self._settings_tab, textvariable=var, show=show, width=48).grid(
-				row=idx,
-				column=1,
-				sticky=tk.EW,
-				padx=6,
-				pady=4,
-			)
-		ttk.Checkbutton(self._settings_tab, text="Verify SSL certificate", variable=self.verify_ssl_var).grid(
-			row=3,
-			column=1,
-			sticky=tk.W,
-			padx=6,
-			pady=4,
-		)
-		ttk.Button(self._settings_tab, text="Save Settings", command=self._save_settings).grid(
-			row=4,
-			column=1,
-			sticky=tk.W,
-			padx=6,
-			pady=8,
-		)
-		self._settings_tab.columnconfigure(1, weight=1)
+		self.mon_obd_chk = wx.CheckBox(panel, label="Watch &OBD2 Alerts")
+		opts.Add(self.mon_obd_chk, flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=8)
+
+		self.mon_csv_chk = wx.CheckBox(panel, label="Save &CSV Log")
+		self.mon_csv_chk.SetValue(True)
+		opts.Add(self.mon_csv_chk, flag=wx.ALIGN_CENTER_VERTICAL)
+		sizer.Add(opts, flag=wx.EXPAND | wx.ALL, border=6)
+
+		sizer.Add(wx.StaticText(panel, label="&Alerts:"), flag=wx.LEFT | wx.RIGHT, border=6)
+		self.alert_list = wx.ListBox(panel, style=wx.LB_SINGLE)
+		sizer.Add(self.alert_list, proportion=1, flag=wx.EXPAND | wx.ALL, border=6)
+
+		btns = wx.BoxSizer(wx.HORIZONTAL)
+		self.mon_btn = wx.Button(panel, label="&Start Auto-Monitor")
+		self.mon_btn.Bind(wx.EVT_BUTTON, lambda _e: self._toggle_monitor())
+		btns.Add(self.mon_btn, flag=wx.RIGHT, border=6)
+
+		clear_btn = wx.Button(panel, label="&Clear Alert Log")
+		clear_btn.Bind(wx.EVT_BUTTON, lambda _e: self.alert_list.Clear())
+		btns.Add(clear_btn, flag=wx.RIGHT, border=6)
+
+		open_log_btn = wx.Button(panel, label="&Open Log Folder")
+		open_log_btn.Bind(wx.EVT_BUTTON, lambda _e: self._open_log_folder())
+		btns.Add(open_log_btn)
+		sizer.Add(btns, flag=wx.ALL, border=6)
+
+		panel.SetSizer(sizer)
+		return panel
+
+	def _build_settings_tab(self, parent: wx.Window) -> wx.Panel:
+		panel = wx.Panel(parent, style=wx.TAB_TRAVERSAL)
+		sizer = wx.BoxSizer(wx.VERTICAL)
+
+		sizer.Add(wx.StaticText(panel, label="Home Assistant &URL:"), flag=wx.TOP | wx.LEFT | wx.RIGHT, border=6)
+		self.url_edit = wx.TextCtrl(panel, value=str(self.conf.get("baseUrl", "")))
+		sizer.Add(self.url_edit, flag=wx.EXPAND | wx.LEFT | wx.RIGHT, border=6)
+
+		sizer.Add(wx.StaticText(panel, label="Long-Lived Access &Token:"), flag=wx.TOP | wx.LEFT | wx.RIGHT, border=6)
+		self.token_edit = wx.TextCtrl(panel, value=str(self.conf.get("token", "")), style=wx.TE_PASSWORD)
+		sizer.Add(self.token_edit, flag=wx.EXPAND | wx.LEFT | wx.RIGHT, border=6)
+
+		sizer.Add(wx.StaticText(panel, label="Request Time&out (seconds):"), flag=wx.TOP | wx.LEFT | wx.RIGHT, border=6)
+		self.timeout_spin = wx.SpinCtrl(panel, min=1, max=60, initial=int(self.conf.get("timeout", 5)))
+		sizer.Add(self.timeout_spin, flag=wx.LEFT | wx.RIGHT, border=6)
+
+		self.verify_ssl_chk = wx.CheckBox(panel, label="&Verify SSL certificate")
+		self.verify_ssl_chk.SetValue(bool(self.conf.get("verifySsl", True)))
+		sizer.Add(self.verify_ssl_chk, flag=wx.ALL, border=8)
+
+		save_btn = wx.Button(panel, label="&Save Settings")
+		save_btn.Bind(wx.EVT_BUTTON, lambda _e: self._save_settings())
+		sizer.Add(save_btn, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=6)
+
+		panel.SetSizer(sizer)
+		return panel
+
+	def _set_status(self, text: str) -> None:
+		self.status_label.SetLabel(text)
 
 	def _save_settings(self) -> None:
-		try:
-			timeout = max(1, min(60, int(self.timeout_var.get().strip())))
-		except ValueError:
-			messagebox.showerror("Invalid Timeout", "Timeout must be a number between 1 and 60.")
-			return
-		self.conf["baseUrl"] = self.url_var.get().strip()
-		self.conf["token"] = self.token_var.get().strip()
-		self.conf["timeout"] = timeout
-		self.conf["verifySsl"] = bool(self.verify_ssl_var.get())
-		self.conf["obdPort"] = self.obd_port_var.get().strip()
+		self.conf["baseUrl"] = self.url_edit.GetValue().strip()
+		self.conf["token"] = self.token_edit.GetValue().strip()
+		self.conf["timeout"] = self.timeout_spin.GetValue()
+		self.conf["verifySsl"] = self.verify_ssl_chk.IsChecked()
+		self.conf["obdPort"] = self.obd_port_edit.GetValue().strip()
 		_save_config(self.conf)
-		self.status_var.set("Settings saved")
+		self._set_status("Settings saved")
 
 	def _build_ha_client(self) -> HomeAssistantClient:
 		return HomeAssistantClient(
@@ -297,37 +416,40 @@ class IoTControlApp(tk.Tk):
 		if self._busy:
 			return
 		self._busy = True
-		self.status_var.set(status)
+		self._set_status(status)
 
 		def _task() -> None:
 			try:
 				result = worker()
 			except (HomeAssistantError, BoardError, OBDError) as exc:
-				self.after(0, lambda: self._on_error(str(exc)))
+				wx.CallAfter(self._on_error, str(exc))
 			except Exception as exc:  # noqa: BLE001
-				self.after(0, lambda: self._on_error(str(exc)))
+				wx.CallAfter(self._on_error, str(exc))
 			else:
-				self.after(0, lambda: self._finish_bg(result, on_done))
+				wx.CallAfter(self._finish_bg, result, on_done)
 
 		threading.Thread(target=_task, daemon=True).start()
 
 	def _finish_bg(self, result: object, on_done: Callable[[object], None]) -> None:
 		self._busy = False
-		on_done(result)
+		if self:
+			on_done(result)
 
 	def _on_error(self, message: str) -> None:
 		self._busy = False
-		self.status_var.set(message)
-		messagebox.showerror("IoT Control Error", message)
+		if not self:
+			return
+		self._set_status(message)
+		wx.MessageBox(message, "IoT Control Error", wx.OK | wx.ICON_ERROR, self)
 
 	def _refresh_devices(self) -> None:
-		controllable_only = not self.show_sensors_var.get()
+		controllable_only = not self.show_sensors_chk.IsChecked()
 
 		def _done(res: object) -> None:
 			assert isinstance(res, list)
 			self._all_devices = res
 			self._apply_filter()
-			self.status_var.set(f"Loaded {len(self._filtered_devices)} devices")
+			self._set_status(f"Loaded {len(self._filtered_devices)} devices")
 
 		self._run_bg(
 			"Loading Home Assistant devices...",
@@ -336,16 +458,14 @@ class IoTControlApp(tk.Tk):
 		)
 
 	def _apply_filter(self, selected_id: str | None = None) -> None:
-		query = self.filter_var.get().strip().lower()
+		query = self.filter_edit.GetValue().strip().lower()
 		if query:
 			self._filtered_devices = [
 				d for d in self._all_devices if query in d.friendly_name.lower() or query in d.entity_id.lower()
 			]
 		else:
 			self._filtered_devices = list(self._all_devices)
-		self.device_list.delete(0, tk.END)
-		for dev in self._filtered_devices:
-			self.device_list.insert(tk.END, dev.display_label)
+		self.device_list.Set([d.display_label for d in self._filtered_devices])
 		if self._filtered_devices:
 			idx = 0
 			if selected_id:
@@ -353,39 +473,39 @@ class IoTControlApp(tk.Tk):
 					if dev.entity_id == selected_id:
 						idx = i
 						break
-			self.device_list.selection_set(idx)
+			self.device_list.SetSelection(idx)
 
 	def _selected_device(self) -> IoTDevice | None:
-		sel = self.device_list.curselection()
-		if not sel:
+		idx = self.device_list.GetSelection()
+		if idx == wx.NOT_FOUND or idx >= len(self._filtered_devices):
 			return None
-		return self._filtered_devices[int(sel[0])]
+		return self._filtered_devices[idx]
 
 	def _read_selected_device_state(self) -> None:
 		dev = self._selected_device()
 		if dev is None:
-			self.status_var.set("No device selected")
+			self._set_status("No device selected")
 			return
 
 		def _done(res: object) -> None:
 			assert isinstance(res, IoTDevice)
 			self._all_devices = [res if d.entity_id == res.entity_id else d for d in self._all_devices]
 			self._apply_filter(selected_id=res.entity_id)
-			self.status_var.set(f"{res.friendly_name}: {res.formatted_state}")
+			self._set_status(f"{res.friendly_name}: {res.formatted_state}")
 
 		self._run_bg(f"Reading {dev.friendly_name}...", lambda: self._build_ha_client().get_entity_state(dev.entity_id), _done)
 
 	def _run_device_action(self, action: str) -> None:
 		dev = self._selected_device()
 		if dev is None:
-			self.status_var.set("No device selected")
+			self._set_status("No device selected")
 			return
 
 		def _done(res: object) -> None:
 			assert isinstance(res, IoTDevice)
 			self._all_devices = [res if d.entity_id == res.entity_id else d for d in self._all_devices]
 			self._apply_filter(selected_id=res.entity_id)
-			self.status_var.set(f"{res.friendly_name} is now {res.formatted_state}")
+			self._set_status(f"{res.friendly_name} is now {res.formatted_state}")
 
 		self._run_bg(
 			f"Sending {action} to {dev.friendly_name}...",
@@ -393,56 +513,44 @@ class IoTControlApp(tk.Tk):
 			_done,
 		)
 
-	def _refresh_board_list(self) -> None:
-		self.board_list.delete(0, tk.END)
-		for b in self._board_presets:
-			self.board_list.insert(tk.END, b.display_label)
+	def _refresh_board_list(self, select_idx: int = 0) -> None:
+		self.board_list.Set([b.display_label for b in self._board_presets])
 		if self._board_presets:
-			self.board_list.selection_set(0)
+			self.board_list.SetSelection(max(0, min(select_idx, len(self._board_presets) - 1)))
 
-	def _add_board(self, transport: str) -> None:
-		name = simpledialog.askstring("Add Board", "Board name:", parent=self)
-		if not name:
+	def _on_add_board(self, evt: wx.CommandEvent) -> None:
+		dlg = AddBoardDialog(self)
+		try:
+			if dlg.ShowModal() == wx.ID_OK and dlg.created_preset is not None:
+				self._board_presets.append(dlg.created_preset)
+				self.conf["boardPresets"] = serialize_presets_json(self._board_presets)
+				_save_config(self.conf)
+				self._refresh_board_list(len(self._board_presets) - 1)
+				self._set_status(f"Added board {dlg.created_preset.name}")
+		finally:
+			dlg.Destroy()
+
+	def _on_delete_board(self, evt: wx.CommandEvent) -> None:
+		idx = self.board_list.GetSelection()
+		if idx == wx.NOT_FOUND or idx >= len(self._board_presets):
+			self._set_status("No board selected")
 			return
-		prompt = "Base URL (e.g. http://192.168.1.50):" if transport == "http" else "COM Port (e.g. COM3@9600):"
-		target = simpledialog.askstring("Add Board", prompt, parent=self)
-		if not target:
-			return
-		preset = BoardPreset(
-			name=name.strip(),
-			transport=transport,
-			target=target.strip(),
-			method="GET",
-			on_command="/on" if transport == "http" else "ON",
-			off_command="/off" if transport == "http" else "OFF",
-			toggle_command="/toggle" if transport == "http" else "TOGGLE",
-		)
-		self._board_presets.append(preset)
+		removed = self._board_presets.pop(idx)
 		self.conf["boardPresets"] = serialize_presets_json(self._board_presets)
 		_save_config(self.conf)
-		self._refresh_board_list()
-		self.status_var.set(f"Added board {preset.name}")
-
-	def _delete_board(self) -> None:
-		sel = self.board_list.curselection()
-		if not sel:
-			return
-		removed = self._board_presets.pop(int(sel[0]))
-		self.conf["boardPresets"] = serialize_presets_json(self._board_presets)
-		_save_config(self.conf)
-		self._refresh_board_list()
-		self.status_var.set(f"Removed board {removed.name}")
+		self._refresh_board_list(idx)
+		self._set_status(f"Removed board {removed.name}")
 
 	def _run_board_action(self, action: str) -> None:
-		sel = self.board_list.curselection()
-		if not sel:
-			self.status_var.set("No board selected")
+		idx = self.board_list.GetSelection()
+		if idx == wx.NOT_FOUND or idx >= len(self._board_presets):
+			self._set_status("No board selected")
 			return
-		board = self._board_presets[int(sel[0])]
+		board = self._board_presets[idx]
 		timeout = float(self.conf.get("timeout", 5))
 
 		def _done(res: object) -> None:
-			self.status_var.set(f"{board.name}: {res}")
+			self._set_status(f"{board.name}: {res}")
 
 		self._run_bg(
 			f"Sending {action} to {board.name}...",
@@ -450,18 +558,18 @@ class IoTControlApp(tk.Tk):
 			_done,
 		)
 
-	def _show_com_ports(self) -> None:
+	def _on_list_ports(self, evt: wx.CommandEvent) -> None:
 		try:
 			ports = list_serial_ports()
 		except BoardError as exc:
-			messagebox.showerror("COM Ports", str(exc))
+			wx.MessageBox(str(exc), "COM Ports", wx.OK | wx.ICON_ERROR, self)
 			return
 		msg = "\n".join(ports) if ports else "No COM ports found."
-		self.status_var.set(msg.replace("\n", ", "))
-		messagebox.showinfo("Available COM Ports", msg)
+		self._set_status(msg.replace("\n", ", "))
+		wx.MessageBox(msg, "Available COM Ports", wx.OK | wx.ICON_INFORMATION, self)
 
 	def _get_obd_client(self) -> ELM327Client:
-		target = self.obd_port_var.get().strip()
+		target = self.obd_port_edit.GetValue().strip()
 		self.conf["obdPort"] = target
 		_save_config(self.conf)
 		return ELM327Client(target=target, timeout=min(float(self.conf.get("timeout", 5)), 3.0))
@@ -469,10 +577,10 @@ class IoTControlApp(tk.Tk):
 	def _read_obd_summary(self) -> None:
 		def _done(res: object) -> None:
 			assert isinstance(res, list)
-			self.obd_list.delete(0, tk.END)
-			for item in res:
-				self.obd_list.insert(tk.END, item)
-			self.status_var.set(", ".join(res))
+			self.obd_list.Set(res)
+			if res:
+				self.obd_list.SetSelection(0)
+			self._set_status(", ".join(res))
 
 		self._run_bg("Reading OBD2 summary...", lambda: self._get_obd_client().read_summary(), _done)
 
@@ -480,21 +588,27 @@ class IoTControlApp(tk.Tk):
 		def _done(res: object) -> None:
 			assert isinstance(res, list)
 			items = [f"DTC: {c}" for c in res] if res else ["No trouble codes found"]
-			self.obd_list.delete(0, tk.END)
-			for item in items:
-				self.obd_list.insert(tk.END, item)
-			self.status_var.set(", ".join(items))
+			self.obd_list.Set(items)
+			self.obd_list.SetSelection(0)
+			self._set_status(", ".join(items))
 
 		self._run_bg("Reading OBD2 trouble codes...", lambda: self._get_obd_client().read_dtcs(), _done)
 
 	def _clear_obd_dtcs(self) -> None:
-		if not messagebox.askyesno("Confirm Clear Codes", "Clear all OBD2 trouble codes?"):
+		res = wx.MessageBox(
+			"Are you sure you want to clear all OBD2 trouble codes?",
+			"Confirm Clear Codes",
+			wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
+			self,
+		)
+		if res != wx.YES:
 			return
 
-		def _done(res: object) -> None:
-			self.obd_list.delete(0, tk.END)
-			self.obd_list.insert(tk.END, str(res))
-			self.status_var.set(str(res))
+		def _done(msg: object) -> None:
+			text = str(msg)
+			self.obd_list.Set([text])
+			self.obd_list.SetSelection(0)
+			self._set_status(text)
 
 		self._run_bg("Clearing OBD2 trouble codes...", lambda: self._get_obd_client().clear_dtcs(), _done)
 
@@ -502,34 +616,30 @@ class IoTControlApp(tk.Tk):
 		if self._monitor is not None and self._monitor.is_running:
 			self._monitor.stop()
 			self._monitor = None
-			self.mon_btn.config(text="Start Auto-Monitor")
-			self.status_var.set("Auto-monitor stopped")
+			self.mon_btn.SetLabel("&Start Auto-Monitor")
+			self._set_status("Auto-monitor stopped")
 			return
 
-		try:
-			interval = max(5.0, float(self.mon_interval_var.get().strip()))
-		except ValueError:
-			messagebox.showerror("Invalid Interval", "Interval must be a number (minimum 5 seconds).")
-			return
-
-		csv_logger = CsvDataLogger() if self.mon_csv_var.get() else None
+		interval = float(self.mon_interval_spin.GetValue())
+		csv_logger = CsvDataLogger() if self.mon_csv_chk.IsChecked() else None
 		self._monitor = IoTMonitor(
-			on_alert=lambda msg: self.after(0, lambda m=msg: self._on_monitor_alert(m)),
+			on_alert=lambda msg: wx.CallAfter(self._on_monitor_alert, msg),
 			interval_seconds=interval,
-			watch_com_ports=bool(self.mon_com_var.get()),
-			watch_obd=bool(self.mon_obd_var.get()),
-			obd_target_getter=lambda: self.obd_port_var.get().strip(),
+			watch_com_ports=self.mon_com_chk.IsChecked(),
+			watch_obd=self.mon_obd_chk.IsChecked(),
+			obd_target_getter=lambda: self.obd_port_edit.GetValue().strip(),
 			csv_logger=csv_logger,
 		)
 		self._monitor.start()
-		self.mon_btn.config(text="Stop Auto-Monitor")
-		self.status_var.set(f"Auto-monitor running (every {int(interval)}s)")
+		self.mon_btn.SetLabel("&Stop Auto-Monitor")
+		self._set_status(f"Auto-monitor running (every {int(interval)}s)")
 
 	def _on_monitor_alert(self, message: str) -> None:
-		self.alert_list.insert(0, message)
-		self.alert_list.selection_clear(0, tk.END)
-		self.alert_list.selection_set(0)
-		self.status_var.set(f"ALERT: {message}")
+		if not self:
+			return
+		self.alert_list.Insert(message, 0)
+		self.alert_list.SetSelection(0)
+		self._set_status(f"ALERT: {message}")
 		winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
 
 	def _open_log_folder(self) -> None:
@@ -537,12 +647,14 @@ class IoTControlApp(tk.Tk):
 		folder.mkdir(parents=True, exist_ok=True)
 		os.startfile(str(folder))
 
-	def _on_close(self) -> None:
+	def _on_close(self, evt: wx.CloseEvent) -> None:
 		if self._monitor is not None:
 			self._monitor.stop()
-		self.destroy()
+		self.Destroy()
 
 
 if __name__ == "__main__":
-	app = IoTControlApp()
-	app.mainloop()
+	app = wx.App(False)
+	frame = IoTControlFrame()
+	frame.Show()
+	app.MainLoop()
