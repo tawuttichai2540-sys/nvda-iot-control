@@ -8,7 +8,7 @@ def build() -> pathlib.Path:
 	root = pathlib.Path(__file__).resolve().parent
 	dist_dir = root / "dist"
 	dist_dir.mkdir(exist_ok=True)
-	output_path = dist_dir / "iotControl-1.0.1.nvda-addon"
+	output_path = dist_dir / "iotControl-1.1.0.nvda-addon"
 
 	addon_dir = root / "addon"
 	manifest_path = root / "manifest.ini"

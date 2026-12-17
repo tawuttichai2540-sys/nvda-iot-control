@@ -26,6 +26,7 @@ from .boardClient import (
 	serialize_presets_json,
 )
 from .haClient import HomeAssistantClient, HomeAssistantError, IoTDevice
+from .obdClient import ELM327Client, OBDError
 
 
 def load_board_presets() -> list[BoardPreset]:
@@ -92,6 +93,10 @@ class IoTSettingsPanel(SettingsPanel):
 		self.fav2Edit = sHelper.addLabeledControl(_("Favorite Device &2 (entity_id):"), wx.TextCtrl)
 		self.fav2Edit.SetValue(conf["favoriteDevice2"])
 
+		# Translators: Label for default OBD2 COM port and baudrate.
+		self.obdPortEdit = sHelper.addLabeledControl(_("OBD2 Adapter &Port (e.g. COM3@38400):"), wx.TextCtrl)
+		self.obdPortEdit.SetValue(conf["obdPort"])
+
 	def onSave(self) -> None:
 		conf = config.conf["iotControl"]
 		conf["baseUrl"] = self.urlEdit.GetValue().strip()
@@ -100,6 +105,7 @@ class IoTSettingsPanel(SettingsPanel):
 		conf["verifySsl"] = self.verifySslCheck.IsChecked()
 		conf["favoriteDevice1"] = self.fav1Edit.GetValue().strip()
 		conf["favoriteDevice2"] = self.fav2Edit.GetValue().strip()
+		conf["obdPort"] = self.obdPortEdit.GetValue().strip()
 
 
 class AddBoardDialog(wx.Dialog):
@@ -226,10 +232,13 @@ class IoTControlDialog(wx.Dialog):
 		self.notebook = wx.Notebook(self)
 		self._haPanel = self._build_ha_tab(self.notebook)
 		self._boardPanel = self._build_boards_tab(self.notebook)
+		self._obdPanel = self._build_obd_tab(self.notebook)
 		# Translators: Tab label for Home Assistant devices.
 		self.notebook.AddPage(self._haPanel, _("Home Assistant"))
 		# Translators: Tab label for direct HTTP/Serial IoT boards.
 		self.notebook.AddPage(self._boardPanel, _("Direct Boards (HTTP / Serial)"))
+		# Translators: Tab label for OBD2 car diagnostic adapter.
+		self.notebook.AddPage(self._obdPanel, _("OBD2 (Car / ELM327)"))
 		sHelper.addItem(self.notebook, flag=wx.EXPAND, proportion=1)
 
 		# Translators: Status text shown at the bottom of the IoT Control dialog.
@@ -324,6 +333,38 @@ class IoTControlDialog(wx.Dialog):
 		panel.SetSizer(sHelper.sizer)
 		return panel
 
+	def _build_obd_tab(self, parent: wx.Window) -> wx.Panel:
+		panel = wx.Panel(parent)
+		sHelper = guiHelper.BoxSizerHelper(panel, orientation=wx.VERTICAL)
+
+		# Translators: Label for OBD2 adapter COM port input.
+		self.obdTargetEdit = sHelper.addLabeledControl(_("OBD2 &Port (e.g. COM3@38400):"), wx.TextCtrl)
+		self.obdTargetEdit.SetValue(str(config.conf["iotControl"]["obdPort"]))
+
+		# Translators: Label for OBD2 readings/codes list.
+		self.obdResultList = sHelper.addLabeledControl(_("OBD2 &Readings / Codes:"), wx.ListBox, style=wx.LB_SINGLE)
+
+		obdBtns = guiHelper.ButtonHelper(wx.HORIZONTAL)
+		# Translators: Button to read live OBD2 summary (Battery, RPM, Speed, Coolant).
+		self.obdReadBtn = obdBtns.addButton(panel, label=_("&Read Car Summary"))
+		self.obdReadBtn.Bind(wx.EVT_BUTTON, lambda evt: self._on_obd_read_summary())
+
+		# Translators: Button to read OBD2 Diagnostic Trouble Codes.
+		self.obdDtcBtn = obdBtns.addButton(panel, label=_("Read &Trouble Codes"))
+		self.obdDtcBtn.Bind(wx.EVT_BUTTON, lambda evt: self._on_obd_read_dtcs())
+
+		# Translators: Button to clear OBD2 Diagnostic Trouble Codes.
+		self.obdClearBtn = obdBtns.addButton(panel, label=_("C&lear Codes"))
+		self.obdClearBtn.Bind(wx.EVT_BUTTON, lambda evt: self._on_obd_clear_dtcs())
+
+		# Translators: Button to list available COM ports.
+		self.obdPortsBtn = obdBtns.addButton(panel, label=_("List &COM Ports"))
+		self.obdPortsBtn.Bind(wx.EVT_BUTTON, self._on_list_ports)
+
+		sHelper.addItem(obdBtns)
+		panel.SetSizer(sHelper.sizer)
+		return panel
+
 	def _on_char_hook(self, evt: wx.KeyEvent) -> None:
 		if evt.GetKeyCode() == wx.WXK_ESCAPE:
 			self.Close()
@@ -342,6 +383,9 @@ class IoTControlDialog(wx.Dialog):
 			self.boardToggleBtn,
 			self.boardOnBtn,
 			self.boardOffBtn,
+			self.obdReadBtn,
+			self.obdDtcBtn,
+			self.obdClearBtn,
 		):
 			btn.Enable(not busy)
 
@@ -358,7 +402,7 @@ class IoTControlDialog(wx.Dialog):
 		def _task() -> None:
 			try:
 				result = worker()
-			except (HomeAssistantError, BoardError) as exc:
+			except (HomeAssistantError, BoardError, OBDError) as exc:
 				wx.CallAfter(self._handle_error, str(exc))
 			except Exception as exc:  # noqa: BLE001
 				log.error("Unexpected error in IoT Control dialog", exc_info=True)
@@ -556,3 +600,76 @@ class IoTControlDialog(wx.Dialog):
 
 		# Translators: Status message while sending a command to a direct IoT board.
 		self._run_in_background(_("Sending command to {name}...").format(name=board.name), _worker, _done)
+
+	def _get_obd_client(self) -> ELM327Client:
+		target = self.obdTargetEdit.GetValue().strip()
+		config.conf["iotControl"]["obdPort"] = target
+		timeout = min(float(config.conf["iotControl"]["timeout"]), 3.0)
+		return ELM327Client(target=target, timeout=timeout)
+
+	def _on_obd_read_summary(self) -> None:
+		def _worker() -> list[str]:
+			return self._get_obd_client().read_summary()
+
+		def _done(items: object) -> None:
+			if not self:
+				return
+			assert isinstance(items, list)
+			self.obdResultList.Set(items)
+			if items:
+				self.obdResultList.SetSelection(0)
+			summary = ", ".join(items)
+			self._set_busy(False, summary)
+			ui.message(summary)
+
+		# Translators: Status message while reading OBD2 data from vehicle.
+		self._run_in_background(_("Reading OBD2 summary..."), _worker, _done)
+
+	def _on_obd_read_dtcs(self) -> None:
+		def _worker() -> list[str]:
+			return self._get_obd_client().read_dtcs()
+
+		def _done(codes: object) -> None:
+			if not self:
+				return
+			assert isinstance(codes, list)
+			if not codes:
+				# Translators: Spoken when no OBD2 trouble codes are found.
+				items = [_("No trouble codes found")]
+			else:
+				items = [f"DTC: {c}" for c in codes]
+			self.obdResultList.Set(items)
+			self.obdResultList.SetSelection(0)
+			msg = ", ".join(items)
+			self._set_busy(False, msg)
+			ui.message(msg)
+
+		# Translators: Status message while reading OBD2 trouble codes.
+		self._run_in_background(_("Reading trouble codes..."), _worker, _done)
+
+	def _on_obd_clear_dtcs(self) -> None:
+		confirm = wx.MessageBox(
+			# Translators: Confirmation prompt before clearing OBD2 trouble codes.
+			_("Are you sure you want to clear all OBD2 trouble codes?"),
+			# Translators: Confirmation dialog title.
+			_("Confirm Clear Codes"),
+			wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
+			self,
+		)
+		if confirm != wx.YES:
+			return
+
+		def _worker() -> str:
+			return self._get_obd_client().clear_dtcs()
+
+		def _done(msg: object) -> None:
+			if not self:
+				return
+			text = str(msg)
+			self.obdResultList.Set([text])
+			self.obdResultList.SetSelection(0)
+			self._set_busy(False, text)
+			ui.message(text)
+
+		# Translators: Status message while clearing OBD2 trouble codes.
+		self._run_in_background(_("Clearing trouble codes..."), _worker, _done)

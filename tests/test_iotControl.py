@@ -28,23 +28,30 @@ def _load_module(module_name: str, filename: str):
 		fake_requests.Session = _FakeSession
 		sys.modules["requests"] = fake_requests
 
-	module_path = (
+	pkg_dir = (
 		pathlib.Path(__file__).resolve().parents[1]
 		/ "addon"
 		/ "globalPlugins"
 		/ "iotControl"
-		/ filename
 	)
-	spec = importlib.util.spec_from_file_location(module_name, module_path)
+	if "iotControl" not in sys.modules:
+		pkg = types.ModuleType("iotControl")
+		pkg.__path__ = [str(pkg_dir)]
+		sys.modules["iotControl"] = pkg
+
+	module_path = pkg_dir / filename
+	full_name = f"iotControl.{module_name}"
+	spec = importlib.util.spec_from_file_location(full_name, module_path)
 	assert spec is not None and spec.loader is not None
 	module = importlib.util.module_from_spec(spec)
-	sys.modules[module_name] = module
+	sys.modules[full_name] = module
 	spec.loader.exec_module(module)
 	return module
 
 
 haClient = _load_module("haClient", "haClient.py")
 boardClient = _load_module("boardClient", "boardClient.py")
+obdClient = _load_module("obdClient", "obdClient.py")
 
 
 class TestHomeAssistantClient(unittest.TestCase):
@@ -250,6 +257,41 @@ class TestBoardClient(unittest.TestCase):
 	def test_invalid_serial_baudrate_raises(self):
 		with self.assertRaises(boardClient.BoardError):
 			boardClient.parse_serial_target("COM3@notanumber")
+
+
+class TestOBDClient(unittest.TestCase):
+	def test_pid_decoders(self):
+		self.assertEqual(obdClient.decode_rpm(obdClient.parse_elm_hex_bytes("41 0C 1A F8\r\n>", "410C")), 1726)
+		self.assertEqual(obdClient.decode_speed(obdClient.parse_elm_hex_bytes("41 0D 3C\r\n>", "410D")), 60)
+		self.assertEqual(obdClient.decode_coolant_temp(obdClient.parse_elm_hex_bytes("41 05 82\r\n>", "4105")), 90)
+		self.assertEqual(obdClient.decode_voltage("12.6V\r\n>"), "12.6 V")
+
+	def test_dtc_decoder(self):
+		codes = obdClient.decode_dtc_codes("43 03 00 C1 23 00 00\r\n>")
+		self.assertEqual(codes, ["P0300", "U0123"])
+		self.assertEqual(obdClient.decode_dtc_codes("NO DATA\r\n>"), [])
+
+	def test_elm327_read_summary_and_dtcs(self):
+		fake_ser = MagicMock()
+		fake_ser.__enter__.return_value = fake_ser
+		fake_ser.read_until.side_effect = [
+			b"ELM327 v1.5\r\n>",
+			b"OK\r\n>",
+			b"OK\r\n>",
+			b"OK\r\n>",
+			b"OK\r\n>",
+			b"13.8V\r\n>",
+			b"410C0FA0\r\n>",
+			b"410D32\r\n>",
+			b"410578\r\n>",
+		]
+		factory = MagicMock(return_value=fake_ser)
+		client = obdClient.ELM327Client("COM5@38400", serial_factory=factory)
+		summary = client.read_summary()
+		self.assertEqual(
+			summary,
+			["Battery: 13.8 V", "RPM: 1000", "Speed: 50 km/h", "Coolant Temp: 80 °C"],
+		)
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ import ui
 from .boardClient import BoardError, execute_board_action
 from .dialogs import IoTControlDialog, IoTSettingsPanel, build_client_from_config, load_board_presets
 from .haClient import HomeAssistantError
+from .obdClient import ELM327Client, OBDError
 
 
 # Translators: Input gestures category for IoT Control commands.
@@ -37,6 +38,7 @@ def _ensure_config_spec() -> None:
 			"favoriteDevice1": "string(default='')",
 			"favoriteDevice2": "string(default='')",
 			"boardPresets": "string(default='[]')",
+			"obdPort": "string(default='COM3@38400')",
 		}
 
 
@@ -136,6 +138,33 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		threading.Thread(target=_worker, daemon=True).start()
 
 	@script(
+		# Translators: Input help description for reading OBD2 car summary.
+		description=_("Reads OBD2 car summary (Battery, RPM, Speed, Coolant Temp)"),
+		category=SCRCAT_IOT,
+		gesture="kb:NVDA+alt+o",
+	)
+	def script_readObdSummary(self, gesture) -> None:
+		target = str(config.conf["iotControl"]["obdPort"]).strip()
+		if not target:
+			# Translators: Spoken when OBD2 port is not configured.
+			ui.message(_("OBD2 port not configured. Set it in NVDA Settings under IoT Control."))
+			return
+
+		timeout = min(float(config.conf["iotControl"]["timeout"]), 3.0)
+
+		def _worker() -> None:
+			try:
+				readings = ELM327Client(target=target, timeout=timeout).read_summary()
+				wx.CallAfter(ui.message, ", ".join(readings))
+			except (BoardError, OBDError) as exc:
+				wx.CallAfter(ui.message, str(exc))
+			except Exception as exc:  # noqa: BLE001
+				log.error("Unexpected error reading OBD2 summary", exc_info=True)
+				wx.CallAfter(ui.message, str(exc))
+
+		threading.Thread(target=_worker, daemon=True).start()
+
+	@script(
 		# Translators: Input help description for opening the IoT Device Control dialog.
 		description=_("Opens the IoT Device Control dialog"),
 		category=SCRCAT_IOT,
@@ -204,6 +233,33 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 				wx.CallAfter(ui.message, str(exc))
 			except Exception as exc:  # noqa: BLE001
 				log.error("Unexpected error running Direct Board shortcut", exc_info=True)
+				wx.CallAfter(ui.message, str(exc))
+
+		threading.Thread(target=_worker, daemon=True).start()
+
+	@script(
+		# Translators: Input help description for reading OBD2 car summary.
+		description=_("Reads OBD2 car summary (Battery, RPM, Speed, Coolant Temp)"),
+		category=SCRCAT_IOT,
+		gesture="kb:NVDA+alt+o",
+	)
+	def script_readObdSummary(self, gesture) -> None:
+		target = str(config.conf["iotControl"]["obdPort"]).strip()
+		if not target:
+			# Translators: Spoken when OBD2 port is not configured.
+			ui.message(_("OBD2 port not configured. Set it in NVDA Settings under IoT Control."))
+			return
+
+		timeout = min(float(config.conf["iotControl"]["timeout"]), 3.0)
+
+		def _worker() -> None:
+			try:
+				readings = ELM327Client(target=target, timeout=timeout).read_summary()
+				wx.CallAfter(ui.message, ", ".join(readings))
+			except (BoardError, OBDError) as exc:
+				wx.CallAfter(ui.message, str(exc))
+			except Exception as exc:  # noqa: BLE001
+				log.error("Unexpected error reading OBD2 summary", exc_info=True)
 				wx.CallAfter(ui.message, str(exc))
 
 		threading.Thread(target=_worker, daemon=True).start()
