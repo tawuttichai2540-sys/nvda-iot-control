@@ -12,6 +12,7 @@ import threading
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 from typing import Any, Callable
+import winsound
 
 
 def _ensure_addon_on_path() -> None:
@@ -36,6 +37,7 @@ from globalPlugins.iotControl.haClient import (  # noqa: E402
 	HomeAssistantError,
 	IoTDevice,
 )
+from globalPlugins.iotControl.monitor import IoTMonitor  # noqa: E402
 from globalPlugins.iotControl.obdClient import ELM327Client, OBDError  # noqa: E402
 
 
@@ -88,9 +90,11 @@ class IoTControlApp(tk.Tk):
 		self._filtered_devices: list[IoTDevice] = []
 		self._board_presets: list[BoardPreset] = parse_presets_json(str(self.conf.get("boardPresets", "[]")))
 		self._busy = False
+		self._monitor: IoTMonitor | None = None
 
 		self._build_ui()
 		self._refresh_board_list()
+		self.protocol("WM_DELETE_WINDOW", self._on_close)
 		if self.conf.get("baseUrl") and self.conf.get("token"):
 			self._refresh_devices()
 
@@ -101,16 +105,19 @@ class IoTControlApp(tk.Tk):
 		self._ha_tab = ttk.Frame(self.notebook, padding=8)
 		self._boards_tab = ttk.Frame(self.notebook, padding=8)
 		self._obd_tab = ttk.Frame(self.notebook, padding=8)
+		self._monitor_tab = ttk.Frame(self.notebook, padding=8)
 		self._settings_tab = ttk.Frame(self.notebook, padding=8)
 
 		self.notebook.add(self._ha_tab, text="Home Assistant")
 		self.notebook.add(self._boards_tab, text="Direct Boards (HTTP / Serial)")
 		self.notebook.add(self._obd_tab, text="OBD2 (Car / ELM327)")
+		self.notebook.add(self._monitor_tab, text="Auto-Monitor")
 		self.notebook.add(self._settings_tab, text="Settings")
 
 		self._build_ha_tab()
 		self._build_boards_tab()
 		self._build_obd_tab()
+		self._build_monitor_tab()
 		self._build_settings_tab()
 
 		self.status_var = tk.StringVar(value="Ready")
@@ -179,6 +186,32 @@ class IoTControlApp(tk.Tk):
 		ttk.Button(btns, text="Read Car Summary", command=self._read_obd_summary).pack(side=tk.LEFT, padx=2)
 		ttk.Button(btns, text="Read Trouble Codes", command=self._read_obd_dtcs).pack(side=tk.LEFT, padx=2)
 		ttk.Button(btns, text="Clear Codes", command=self._clear_obd_dtcs).pack(side=tk.LEFT, padx=2)
+
+	def _build_monitor_tab(self) -> None:
+		opts = ttk.Frame(self._monitor_tab)
+		opts.pack(fill=tk.X, pady=(0, 6))
+
+		ttk.Label(opts, text="Interval (sec):").pack(side=tk.LEFT)
+		self.mon_interval_var = tk.StringVar(value="15")
+		ttk.Entry(opts, textvariable=self.mon_interval_var, width=6).pack(side=tk.LEFT, padx=4)
+
+		self.mon_com_var = tk.BooleanVar(value=True)
+		ttk.Checkbutton(opts, text="Watch USB/COM Ports", variable=self.mon_com_var).pack(side=tk.LEFT, padx=6)
+
+		self.mon_obd_var = tk.BooleanVar(value=False)
+		ttk.Checkbutton(opts, text="Watch OBD2 Alerts", variable=self.mon_obd_var).pack(side=tk.LEFT, padx=6)
+
+		self.mon_btn = ttk.Button(opts, text="Start Auto-Monitor", command=self._toggle_monitor)
+		self.mon_btn.pack(side=tk.RIGHT)
+
+		self.alert_list = tk.Listbox(self._monitor_tab, exportselection=False)
+		self.alert_list.pack(fill=tk.BOTH, expand=True, pady=4)
+
+		ttk.Button(
+			self._monitor_tab,
+			text="Clear Alert Log",
+			command=lambda: self.alert_list.delete(0, tk.END),
+		).pack(anchor=tk.W)
 
 	def _build_settings_tab(self) -> None:
 		self.url_var = tk.StringVar(value=str(self.conf.get("baseUrl", "")))
@@ -442,6 +475,43 @@ class IoTControlApp(tk.Tk):
 			self.status_var.set(str(res))
 
 		self._run_bg("Clearing OBD2 trouble codes...", lambda: self._get_obd_client().clear_dtcs(), _done)
+
+	def _toggle_monitor(self) -> None:
+		if self._monitor is not None and self._monitor.is_running:
+			self._monitor.stop()
+			self._monitor = None
+			self.mon_btn.config(text="Start Auto-Monitor")
+			self.status_var.set("Auto-monitor stopped")
+			return
+
+		try:
+			interval = max(5.0, float(self.mon_interval_var.get().strip()))
+		except ValueError:
+			messagebox.showerror("Invalid Interval", "Interval must be a number (minimum 5 seconds).")
+			return
+
+		self._monitor = IoTMonitor(
+			on_alert=lambda msg: self.after(0, lambda m=msg: self._on_monitor_alert(m)),
+			interval_seconds=interval,
+			watch_com_ports=bool(self.mon_com_var.get()),
+			watch_obd=bool(self.mon_obd_var.get()),
+			obd_target_getter=lambda: self.obd_port_var.get().strip(),
+		)
+		self._monitor.start()
+		self.mon_btn.config(text="Stop Auto-Monitor")
+		self.status_var.set(f"Auto-monitor running (every {int(interval)}s)")
+
+	def _on_monitor_alert(self, message: str) -> None:
+		self.alert_list.insert(0, message)
+		self.alert_list.selection_clear(0, tk.END)
+		self.alert_list.selection_set(0)
+		self.status_var.set(f"ALERT: {message}")
+		winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+
+	def _on_close(self) -> None:
+		if self._monitor is not None:
+			self._monitor.stop()
+		self.destroy()
 
 
 if __name__ == "__main__":

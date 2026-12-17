@@ -20,6 +20,7 @@ import ui
 from .boardClient import BoardError, execute_board_action
 from .dialogs import IoTControlDialog, IoTSettingsPanel, build_client_from_config, load_board_presets
 from .haClient import HomeAssistantError
+from .monitor import IoTMonitor
 from .obdClient import ELM327Client, OBDError
 
 
@@ -39,6 +40,10 @@ def _ensure_config_spec() -> None:
 			"favoriteDevice2": "string(default='')",
 			"boardPresets": "string(default='[]')",
 			"obdPort": "string(default='COM3@38400')",
+			"autoMonitor": "boolean(default=False)",
+			"monitorInterval": "integer(default=15, min=5, max=300)",
+			"watchComPorts": "boolean(default=True)",
+			"watchObd": "boolean(default=False)",
 		}
 
 
@@ -50,11 +55,14 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		_ensure_config_spec()
 		self._dialog: IoTControlDialog | None = None
 		self._tools_menu_item: wx.MenuItem | None = None
+		self._monitor: IoTMonitor | None = None
 
 		if IoTSettingsPanel not in NVDASettingsDialog.categoryClasses:
 			NVDASettingsDialog.categoryClasses.append(IoTSettingsPanel)
 
 		self._add_tools_menu_item()
+		if bool(config.conf["iotControl"]["autoMonitor"]):
+			self._start_monitor()
 
 	def _add_tools_menu_item(self) -> None:
 		try:
@@ -75,6 +83,8 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			log.debugWarning("Unable to add IoT Control item to NVDA Tools menu", exc_info=True)
 
 	def terminate(self) -> None:
+		self._stop_monitor()
+
 		if IoTSettingsPanel in NVDASettingsDialog.categoryClasses:
 			NVDASettingsDialog.categoryClasses.remove(IoTSettingsPanel)
 
@@ -137,6 +147,47 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 
 		threading.Thread(target=_worker, daemon=True).start()
 
+	def _start_monitor(self) -> None:
+		if self._monitor is not None and self._monitor.is_running:
+			return
+		conf = config.conf["iotControl"]
+		self._monitor = IoTMonitor(
+			on_alert=lambda msg: wx.CallAfter(ui.message, msg),
+			interval_seconds=float(conf["monitorInterval"]),
+			watch_com_ports=bool(conf["watchComPorts"]),
+			ha_client_factory=build_client_from_config,
+			favorite_entities_getter=lambda: [
+				str(config.conf["iotControl"]["favoriteDevice1"]),
+				str(config.conf["iotControl"]["favoriteDevice2"]),
+			],
+			watch_obd=bool(conf["watchObd"]),
+			obd_target_getter=lambda: str(config.conf["iotControl"]["obdPort"]),
+		)
+		self._monitor.start()
+
+	def _stop_monitor(self) -> None:
+		if self._monitor is not None:
+			self._monitor.stop()
+			self._monitor = None
+
+	@script(
+		# Translators: Input help description for toggling Auto-Monitor.
+		description=_("Toggles background Auto-Monitor for USB/COM, Home Assistant, and OBD2 alerts"),
+		category=SCRCAT_IOT,
+		gesture="kb:NVDA+alt+m",
+	)
+	def script_toggleAutoMonitor(self, gesture) -> None:
+		if self._monitor is not None and self._monitor.is_running:
+			self._stop_monitor()
+			config.conf["iotControl"]["autoMonitor"] = False
+			# Translators: Spoken when Auto-Monitor is turned off.
+			ui.message(_("Auto-monitor disabled"))
+		else:
+			config.conf["iotControl"]["autoMonitor"] = True
+			self._start_monitor()
+			# Translators: Spoken when Auto-Monitor is turned on.
+			ui.message(_("Auto-monitor enabled"))
+
 	@script(
 		# Translators: Input help description for reading OBD2 car summary.
 		description=_("Reads OBD2 car summary (Battery, RPM, Speed, Coolant Temp)"),
@@ -163,6 +214,47 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 				wx.CallAfter(ui.message, str(exc))
 
 		threading.Thread(target=_worker, daemon=True).start()
+
+	def _start_monitor(self) -> None:
+		if self._monitor is not None and self._monitor.is_running:
+			return
+		conf = config.conf["iotControl"]
+		self._monitor = IoTMonitor(
+			on_alert=lambda msg: wx.CallAfter(ui.message, msg),
+			interval_seconds=float(conf["monitorInterval"]),
+			watch_com_ports=bool(conf["watchComPorts"]),
+			ha_client_factory=build_client_from_config,
+			favorite_entities_getter=lambda: [
+				str(config.conf["iotControl"]["favoriteDevice1"]),
+				str(config.conf["iotControl"]["favoriteDevice2"]),
+			],
+			watch_obd=bool(conf["watchObd"]),
+			obd_target_getter=lambda: str(config.conf["iotControl"]["obdPort"]),
+		)
+		self._monitor.start()
+
+	def _stop_monitor(self) -> None:
+		if self._monitor is not None:
+			self._monitor.stop()
+			self._monitor = None
+
+	@script(
+		# Translators: Input help description for toggling Auto-Monitor.
+		description=_("Toggles background Auto-Monitor for USB/COM, Home Assistant, and OBD2 alerts"),
+		category=SCRCAT_IOT,
+		gesture="kb:NVDA+alt+m",
+	)
+	def script_toggleAutoMonitor(self, gesture) -> None:
+		if self._monitor is not None and self._monitor.is_running:
+			self._stop_monitor()
+			config.conf["iotControl"]["autoMonitor"] = False
+			# Translators: Spoken when Auto-Monitor is turned off.
+			ui.message(_("Auto-monitor disabled"))
+		else:
+			config.conf["iotControl"]["autoMonitor"] = True
+			self._start_monitor()
+			# Translators: Spoken when Auto-Monitor is turned on.
+			ui.message(_("Auto-monitor enabled"))
 
 	@script(
 		# Translators: Input help description for opening the IoT Device Control dialog.
@@ -237,6 +329,47 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 
 		threading.Thread(target=_worker, daemon=True).start()
 
+	def _start_monitor(self) -> None:
+		if self._monitor is not None and self._monitor.is_running:
+			return
+		conf = config.conf["iotControl"]
+		self._monitor = IoTMonitor(
+			on_alert=lambda msg: wx.CallAfter(ui.message, msg),
+			interval_seconds=float(conf["monitorInterval"]),
+			watch_com_ports=bool(conf["watchComPorts"]),
+			ha_client_factory=build_client_from_config,
+			favorite_entities_getter=lambda: [
+				str(config.conf["iotControl"]["favoriteDevice1"]),
+				str(config.conf["iotControl"]["favoriteDevice2"]),
+			],
+			watch_obd=bool(conf["watchObd"]),
+			obd_target_getter=lambda: str(config.conf["iotControl"]["obdPort"]),
+		)
+		self._monitor.start()
+
+	def _stop_monitor(self) -> None:
+		if self._monitor is not None:
+			self._monitor.stop()
+			self._monitor = None
+
+	@script(
+		# Translators: Input help description for toggling Auto-Monitor.
+		description=_("Toggles background Auto-Monitor for USB/COM, Home Assistant, and OBD2 alerts"),
+		category=SCRCAT_IOT,
+		gesture="kb:NVDA+alt+m",
+	)
+	def script_toggleAutoMonitor(self, gesture) -> None:
+		if self._monitor is not None and self._monitor.is_running:
+			self._stop_monitor()
+			config.conf["iotControl"]["autoMonitor"] = False
+			# Translators: Spoken when Auto-Monitor is turned off.
+			ui.message(_("Auto-monitor disabled"))
+		else:
+			config.conf["iotControl"]["autoMonitor"] = True
+			self._start_monitor()
+			# Translators: Spoken when Auto-Monitor is turned on.
+			ui.message(_("Auto-monitor enabled"))
+
 	@script(
 		# Translators: Input help description for reading OBD2 car summary.
 		description=_("Reads OBD2 car summary (Battery, RPM, Speed, Coolant Temp)"),
@@ -263,3 +396,44 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 				wx.CallAfter(ui.message, str(exc))
 
 		threading.Thread(target=_worker, daemon=True).start()
+
+	def _start_monitor(self) -> None:
+		if self._monitor is not None and self._monitor.is_running:
+			return
+		conf = config.conf["iotControl"]
+		self._monitor = IoTMonitor(
+			on_alert=lambda msg: wx.CallAfter(ui.message, msg),
+			interval_seconds=float(conf["monitorInterval"]),
+			watch_com_ports=bool(conf["watchComPorts"]),
+			ha_client_factory=build_client_from_config,
+			favorite_entities_getter=lambda: [
+				str(config.conf["iotControl"]["favoriteDevice1"]),
+				str(config.conf["iotControl"]["favoriteDevice2"]),
+			],
+			watch_obd=bool(conf["watchObd"]),
+			obd_target_getter=lambda: str(config.conf["iotControl"]["obdPort"]),
+		)
+		self._monitor.start()
+
+	def _stop_monitor(self) -> None:
+		if self._monitor is not None:
+			self._monitor.stop()
+			self._monitor = None
+
+	@script(
+		# Translators: Input help description for toggling Auto-Monitor.
+		description=_("Toggles background Auto-Monitor for USB/COM, Home Assistant, and OBD2 alerts"),
+		category=SCRCAT_IOT,
+		gesture="kb:NVDA+alt+m",
+	)
+	def script_toggleAutoMonitor(self, gesture) -> None:
+		if self._monitor is not None and self._monitor.is_running:
+			self._stop_monitor()
+			config.conf["iotControl"]["autoMonitor"] = False
+			# Translators: Spoken when Auto-Monitor is turned off.
+			ui.message(_("Auto-monitor disabled"))
+		else:
+			config.conf["iotControl"]["autoMonitor"] = True
+			self._start_monitor()
+			# Translators: Spoken when Auto-Monitor is turned on.
+			ui.message(_("Auto-monitor enabled"))

@@ -52,6 +52,7 @@ def _load_module(module_name: str, filename: str):
 haClient = _load_module("haClient", "haClient.py")
 boardClient = _load_module("boardClient", "boardClient.py")
 obdClient = _load_module("obdClient", "obdClient.py")
+monitorMod = _load_module("monitor", "monitor.py")
 
 
 class TestHomeAssistantClient(unittest.TestCase):
@@ -292,6 +293,42 @@ class TestOBDClient(unittest.TestCase):
 			summary,
 			["Battery: 13.8 V", "RPM: 1000", "Speed: 50 km/h", "Coolant Temp: 80 °C"],
 		)
+
+
+class TestIoTMonitor(unittest.TestCase):
+	def test_com_port_connect_and_disconnect_detection(self):
+		port_snapshots = [
+			["COM3 - Arduino"],
+			["COM3 - Arduino", "COM5 - ELM327"],
+			["COM5 - ELM327"],
+		]
+		idx = 0
+
+		def _ports():
+			nonlocal idx
+			val = port_snapshots[idx]
+			idx = min(idx + 1, len(port_snapshots) - 1)
+			return val
+
+		mon = monitorMod.IoTMonitor(on_alert=lambda _m: None, ports_provider=_ports)
+		self.assertEqual(mon.check_once(), [])
+		self.assertEqual(mon.check_once(), ["USB/Serial connected: COM5 - ELM327"])
+		self.assertEqual(mon.check_once(), ["USB/Serial disconnected: COM3 - Arduino"])
+
+	def test_ha_favorite_state_change_detection(self):
+		fake_client = MagicMock()
+		fake_client.get_entity_state.side_effect = [
+			haClient.IoTDevice("light.desk", "off", "Desk Light", "light"),
+			haClient.IoTDevice("light.desk", "on", "Desk Light", "light"),
+		]
+		mon = monitorMod.IoTMonitor(
+			on_alert=lambda _m: None,
+			watch_com_ports=False,
+			ha_client_factory=lambda: fake_client,
+			favorite_entities_getter=lambda: ["light.desk"],
+		)
+		self.assertEqual(mon.check_once(), [])
+		self.assertEqual(mon.check_once(), ["Desk Light changed to on"])
 
 
 if __name__ == "__main__":

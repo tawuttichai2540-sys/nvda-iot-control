@@ -97,6 +97,29 @@ class IoTSettingsPanel(SettingsPanel):
 		self.obdPortEdit = sHelper.addLabeledControl(_("OBD2 Adapter &Port (e.g. COM3@38400):"), wx.TextCtrl)
 		self.obdPortEdit.SetValue(conf["obdPort"])
 
+		# Translators: Checkbox to enable background auto-monitoring.
+		self.autoMonitorCheck = sHelper.addItem(
+			wx.CheckBox(self, label=_("Enable &Auto-Monitor (USB/COM, Favorite Devices, OBD2)")),
+		)
+		self.autoMonitorCheck.SetValue(bool(conf["autoMonitor"]))
+
+		# Translators: Spin control for auto-monitor check interval in seconds.
+		self.monitorIntervalSpin = sHelper.addLabeledControl(
+			_("Auto-Monitor &interval (seconds):"),
+			wx.SpinCtrl,
+			min=5,
+			max=300,
+			initial=int(conf["monitorInterval"]),
+		)
+
+		# Translators: Checkbox to watch USB/COM port plug and unplug events.
+		self.watchComCheck = sHelper.addItem(wx.CheckBox(self, label=_("&Watch USB/COM port changes")))
+		self.watchComCheck.SetValue(bool(conf["watchComPorts"]))
+
+		# Translators: Checkbox to watch OBD2 vehicle battery and temperature alerts.
+		self.watchObdCheck = sHelper.addItem(wx.CheckBox(self, label=_("Watch &OBD2 vehicle alerts")))
+		self.watchObdCheck.SetValue(bool(conf["watchObd"]))
+
 	def onSave(self) -> None:
 		conf = config.conf["iotControl"]
 		conf["baseUrl"] = self.urlEdit.GetValue().strip()
@@ -106,6 +129,10 @@ class IoTSettingsPanel(SettingsPanel):
 		conf["favoriteDevice1"] = self.fav1Edit.GetValue().strip()
 		conf["favoriteDevice2"] = self.fav2Edit.GetValue().strip()
 		conf["obdPort"] = self.obdPortEdit.GetValue().strip()
+		conf["autoMonitor"] = self.autoMonitorCheck.IsChecked()
+		conf["monitorInterval"] = self.monitorIntervalSpin.GetValue()
+		conf["watchComPorts"] = self.watchComCheck.IsChecked()
+		conf["watchObd"] = self.watchObdCheck.IsChecked()
 
 
 class AddBoardDialog(wx.Dialog):
