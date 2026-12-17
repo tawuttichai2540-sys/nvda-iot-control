@@ -11,18 +11,29 @@ import sys
 import threading
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
+import types
 from typing import Any, Callable
 import winsound
 
 
-def _ensure_addon_on_path() -> None:
+def _register_iot_package() -> None:
+	"""Expose `globalPlugins.iotControl` without executing NVDA's `wx`-dependent `__init__.py`."""
 	base = pathlib.Path(getattr(sys, "_MEIPASS", pathlib.Path(__file__).resolve().parent))
-	addon_root = base / "addon"
-	if str(addon_root) not in sys.path:
-		sys.path.insert(0, str(addon_root))
+	gp_dir = base / "addon" / "globalPlugins"
+	iot_dir = gp_dir / "iotControl"
+
+	if "globalPlugins" not in sys.modules:
+		gp_pkg = types.ModuleType("globalPlugins")
+		gp_pkg.__path__ = [str(gp_dir)]
+		sys.modules["globalPlugins"] = gp_pkg
+
+	if "globalPlugins.iotControl" not in sys.modules:
+		iot_pkg = types.ModuleType("globalPlugins.iotControl")
+		iot_pkg.__path__ = [str(iot_dir)]
+		sys.modules["globalPlugins.iotControl"] = iot_pkg
 
 
-_ensure_addon_on_path()
+_register_iot_package()
 
 from globalPlugins.iotControl.boardClient import (  # noqa: E402
 	BoardError,
